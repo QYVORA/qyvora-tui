@@ -9,6 +9,7 @@ import {
 } from "@opentui/core"
 import { type HostMessage, type TuiCommand } from "../../core/protocol.js"
 import { lineColor, theme } from "../../core/theme.js"
+import { slashSuggestionLine, slashSuggestions } from "./slash.js"
 import { addSubmittedPrompt, applyHostMessage, initialChatState, type ChatState } from "./state.js"
 
 export interface ChatViewOptions {
@@ -25,6 +26,7 @@ export class ChatView {
   private readonly root: BoxRenderable
   private readonly transcript: ScrollBoxRenderable
   private readonly status: TextRenderable
+  private readonly slashHelp: TextRenderable
   private readonly meta: TextRenderable
   private readonly input: InputRenderable
   private readonly lineNodes: TextRenderable[] = []
@@ -88,6 +90,15 @@ export class ChatView {
       fg: this.noColor ? undefined : theme.textMuted,
     })
 
+    this.slashHelp = new TextRenderable(renderer, {
+      id: "qyvora-chat-slash-help",
+      content: "",
+      height: 2,
+      width: "100%",
+      wrapMode: "word",
+      fg: this.noColor ? undefined : theme.textMuted,
+    })
+
     const prompt = new BoxRenderable(renderer, {
       id: "qyvora-chat-prompt",
       width: "100%",
@@ -105,7 +116,7 @@ export class ChatView {
       id: "qyvora-chat-input",
       width: "100%",
       maxLength: 4096,
-      placeholder: "Ask a question or /assess <target> [goal]",
+      placeholder: "Ask, give a goal, or type /help",
       placeholderColor: this.noColor ? undefined : theme.textMuted,
       textColor: this.noColor ? undefined : theme.textPrimary,
       backgroundColor: this.noColor ? undefined : theme.surface,
@@ -114,12 +125,14 @@ export class ChatView {
     })
     this.input.focus()
     this.input.on(InputRenderableEvents.ENTER, (value: string) => this.submit(value))
+    this.input.on(InputRenderableEvents.INPUT, () => this.renderSlashHelp())
     prompt.add(this.input)
 
     this.root.add(header)
     this.root.add(this.meta)
     this.root.add(this.transcript)
     this.root.add(this.status)
+    this.root.add(this.slashHelp)
     this.root.add(prompt)
     renderer.root.add(this.root)
 
@@ -135,8 +148,9 @@ export class ChatView {
     this.status.content = this.state.busy
       ? "working — ctrl+c: cancel  esc: quit"
       : this.state.done
-        ? "turn complete — esc: quit"
-        : "ready — enter: send  esc: quit"
+        ? "turn complete — type /help for commands  esc: quit"
+        : "ready — enter: send  /help: commands  esc: quit"
+    this.renderSlashHelp()
 
     while (this.lineNodes.length < this.state.lines.length) {
       const line = this.state.lines[this.lineNodes.length]!
@@ -151,6 +165,11 @@ export class ChatView {
       this.transcript.add(node)
     }
     this.transcript.scrollTo(this.transcript.scrollHeight)
+  }
+
+  private renderSlashHelp(): void {
+    const suggestions = slashSuggestions(this.input.value)
+    this.slashHelp.content = suggestions.length > 0 ? slashSuggestionLine(suggestions) : ""
   }
 
   private submit(value: string): void {
@@ -179,6 +198,15 @@ export class ChatView {
       key.preventDefault()
       if (this.state.busy) this.onCommand({ type: "cancel" })
       else this.quit()
+      return
+    }
+    if (key.name === "tab") {
+      const suggestion = slashSuggestions(this.input.value)[0]
+      if (suggestion) {
+        key.preventDefault()
+        this.input.value = suggestion.name
+        this.renderSlashHelp()
+      }
       return
     }
     if (key.name === "escape") {

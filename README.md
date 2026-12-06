@@ -23,6 +23,7 @@ Upstream: [anomalyco/opentui](https://github.com/anomalyco/opentui) | [OpenTUI d
 - [`@opentui/qrcode`](packages/qrcode) - QR code encoder and renderable with React and Solid surfaces.
 - [`@opentui/three`](packages/three) - Three.js WebGPU renderer for OpenTUI.
 - [`@opentui/ssh`](packages/ssh) - SSH server integration for OpenTUI applications.
+- [`@qyvora/qyvora-chat`](packages/qyvora-chat) - QYVORA's agent/chat terminal built on OpenTUI Core.
 
 **Private packages**
 
@@ -30,6 +31,17 @@ Upstream: [anomalyco/opentui](https://github.com/anomalyco/opentui) | [OpenTUI d
 - [`@opentui/examples`](packages/examples) - Private workspace with example applications and a standalone examples executable.
 - [`@opentui/web`](packages/web) - Private workspace with the documentation website and the AI agent skill.
 - [`packages/rust`](packages/rust) - Unpublished Rust bindings for the native C ABI and a framework built on them.
+
+## QYVORA chat terminal
+
+`packages/qyvora-chat` is the terminal embedded by `qyvora-ai`. The Go host owns
+session, provider, and credential handling; the TUI renders the transcript and
+input over the JSONL protocol in [packages/qyvora-chat/docs/PROTOCOL.md](packages/qyvora-chat/docs/PROTOCOL.md).
+
+Typing `/` in the input shows inline command suggestions, and `tab` completes
+the first match. The host handles `/help`, `/session`, `/auth`, `/logout`, and
+`/exit`; unknown slash commands return command help instead of being sent to the
+model. `/assess` remains available in the older `qyvora-ai chat` mode.
 
 ## Upstream AI agent skill
 

@@ -31,7 +31,7 @@ export function initialChatState(): ChatState {
       {
         id: 1,
         kind: "status",
-        text: "Session ready. Type /assess <target> to plan an assessment.",
+        text: "Session ready. Give the agent a goal, or type /help for commands.",
       },
     ],
     busy: false,
