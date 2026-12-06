@@ -4,7 +4,7 @@ export interface SlashCommand {
 }
 
 export const SLASH_COMMANDS: readonly SlashCommand[] = [
-  { name: "/auth", description: "connect or update Ollama credentials" },
+  { name: "/auth", description: "connect or update provider credentials" },
   { name: "/logout", description: "remove saved credentials" },
   { name: "/session", description: "show the active session" },
   { name: "/assess", description: "plan an assessment" },
