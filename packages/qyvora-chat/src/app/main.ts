@@ -11,7 +11,7 @@ async function main(): Promise<void> {
     stdin: process.stdin,
     stdout: process.stdout,
     exitOnCtrlC: false,
-    useMouse: false,
+    useMouse: true,
   })
 
   let view: ChatView | undefined

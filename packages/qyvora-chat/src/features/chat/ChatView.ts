@@ -242,7 +242,6 @@ export class ChatView {
       this.lineNodes.push(node)
       this.transcript.add(node)
     }
-    this.transcript.scrollTo(this.transcript.scrollHeight)
   }
 
   private renderSlashMenu(): void {

@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test"
+import type { ScrollBoxRenderable } from "@opentui/core"
 import { createTestRenderer } from "@opentui/core/testing"
 import { ChatView } from "./ChatView.js"
 import type { TuiCommand } from "../../core/protocol.js"
@@ -186,6 +187,43 @@ describe("ChatView ctrl+c", () => {
     setup.mockInput.pressCtrlC()
     await setup.flush()
     expect(commands).toEqual([{ type: "quit" }])
+
+    view.destroy()
+    await setup.dispose()
+  })
+})
+
+describe("ChatView transcript scrolling", () => {
+  test("keeps a manual scroll position when new output arrives", async () => {
+    const setup = await createTestRenderer({ width: 80, height: 20 })
+    const view = new ChatView(setup.renderer, {
+      title: "QYVORA",
+      version: "test",
+      onCommand: () => {},
+    })
+    for (let index = 0; index < 40; index++) {
+      view.applyMessage({ type: "event", event: { type: "status", status: `output line ${index}` } })
+    }
+    await setup.flush()
+
+    const transcript = setup.renderer.root.findDescendantById(
+      "qyvora-chat-transcript",
+    ) as unknown as ScrollBoxRenderable
+    const atBottom = transcript.scrollTop
+    expect(atBottom).toBeGreaterThan(0)
+
+    await setup.mockMouse.scroll(
+      transcript.x + Math.floor(transcript.width / 2),
+      transcript.y + Math.floor(transcript.height / 2),
+      "up",
+    )
+    await setup.flush()
+    const scrolled = transcript.scrollTop
+    expect(scrolled).toBeLessThan(atBottom)
+
+    view.applyMessage({ type: "event", event: { type: "status", status: "new output" } })
+    await setup.flush()
+    expect(transcript.scrollTop).toBe(scrolled)
 
     view.destroy()
     await setup.dispose()
