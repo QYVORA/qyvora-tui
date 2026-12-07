@@ -323,7 +323,8 @@ export class ChatView {
     if (this.destroyed) return
     const text = selection.getSelectedText()
     if (!text.trim()) return
-    if (this.renderer.copyToClipboardOSC52(text)) return
+    this.renderer.copyToClipboardOSC52(text)
+    if (this.renderer.capabilities?.remote === true) return
     try {
       const host = createHostClipboard()
       void host
