@@ -359,4 +359,37 @@ describe("ChatView selection copy", () => {
     view.destroy()
     await setup.dispose()
   })
+
+  test("ctrl+c copies the active selection instead of quitting", async () => {
+    const setup = await createTestRenderer({ width: 80, height: 24 })
+    const commands: TuiCommand[] = []
+    const view = new ChatView(setup.renderer, {
+      title: "QYVORA",
+      version: "test",
+      onCommand: (command) => commands.push(command),
+    })
+    let copied = ""
+    setup.renderer.copyToClipboardOSC52 = (text: string) => {
+      copied = text
+      return true
+    }
+    view.applyMessage({ type: "event", event: { type: "message", role: "assistant", text: "copy this text" } })
+    await setup.flush()
+
+    const line = setup.renderer.root.findDescendantById("qyvora-chat-line-2")
+    expect(line).toBeDefined()
+    await setup.mockMouse.drag(line!.x + 1, line!.y, line!.x + 8, line!.y)
+    await setup.flush()
+    expect(copied).toContain("co")
+
+    copied = ""
+    setup.mockInput.pressCtrlC()
+    await setup.flush()
+
+    expect(copied).toContain("co")
+    expect(commands).toEqual([])
+
+    view.destroy()
+    await setup.dispose()
+  })
 })

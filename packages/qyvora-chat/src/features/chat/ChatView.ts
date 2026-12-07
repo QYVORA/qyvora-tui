@@ -6,6 +6,7 @@ import {
   TextareaRenderable,
   TextRenderable,
   type CliRenderer,
+  type HostClipboardService,
   type KeyEvent,
   type Selection,
 } from "@opentui/core"
@@ -55,6 +56,7 @@ export class ChatView {
   private state: ChatState = initialChatState()
   private slashIndex = 0
   private slashSignature = ""
+  private hostClipboard: HostClipboardService | null = null
   private destroyed = false
 
   constructor(renderer: CliRenderer, options: ChatViewOptions) {
@@ -321,19 +323,25 @@ export class ChatView {
 
   private readonly handleSelection = (selection: Selection): void => {
     if (this.destroyed) return
-    const text = selection.getSelectedText()
-    if (!text.trim()) return
+    this.copySelection(selection)
+  }
+
+  private copySelection(selection: Selection | null): boolean {
+    const text = selection?.getSelectedText() ?? ""
+    if (!text.trim()) return false
     this.renderer.copyToClipboardOSC52(text)
-    if (this.renderer.capabilities?.remote === true) return
+    if (this.renderer.capabilities?.remote === true) return true
+    const host = this.ensureHostClipboard()
+    if (host) void host.writeText(text).catch(() => {})
+    return true
+  }
+
+  private ensureHostClipboard(): HostClipboardService | null {
+    if (this.hostClipboard) return this.hostClipboard
     try {
-      const host = createHostClipboard()
-      void host
-        .writeText(text)
-        .finally(() => {
-          void host.dispose()
-        })
-        .catch(() => {})
+      this.hostClipboard = createHostClipboard()
     } catch {}
+    return this.hostClipboard
   }
 
   private readonly handleResize = (width: number, _height: number): void => {
@@ -348,6 +356,11 @@ export class ChatView {
   }
 
   private readonly handleKey = (key: KeyEvent): void => {
+    const copyChord = (key.ctrl || key.meta || key.super === true) && (key.name === "c" || key.baseCode === 99)
+    if (copyChord && this.copySelection(this.renderer.getSelection())) {
+      key.preventDefault()
+      return
+    }
     if (key.name === "escape") {
       key.preventDefault()
       if (this.input.plainText.length > 0) {
@@ -421,5 +434,8 @@ export class ChatView {
     this.renderer.off(CliRenderEvents.SELECTION, this.handleSelection)
     this.renderer.off("resize", this.handleResize)
     this.root.destroyRecursively()
+    const host = this.hostClipboard
+    this.hostClipboard = null
+    if (host) void host.dispose().catch(() => {})
   }
 }
