@@ -44,6 +44,7 @@ export function lineColor(kind: ChatLineKind): string {
   switch (kind) {
     case "user":
     case "tool":
+    case "activity":
       return theme.textSecondary
     case "assistant":
     case "status":

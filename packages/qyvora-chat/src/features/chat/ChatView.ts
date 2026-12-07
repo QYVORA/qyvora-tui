@@ -1,10 +1,13 @@
 import {
   BoxRenderable,
   CliRenderEvents,
+  MarkdownRenderable,
   ScrollBoxRenderable,
-  createHostClipboard,
   TextareaRenderable,
   TextRenderable,
+  createHostClipboard,
+  type SyntaxStyle,
+  type BorderCharacters,
   type CliRenderer,
   type HostClipboardService,
   type KeyEvent,
@@ -12,10 +15,38 @@ import {
 } from "@opentui/core"
 import { type HostMessage, type TuiCommand } from "../../core/protocol.js"
 import { lineColor, theme } from "../../core/theme.js"
+import { createChatSyntaxStyle } from "../../core/syntax.js"
 import { SLASH_COMMANDS, slashSuggestions } from "./slash.js"
-import { addSubmittedPrompt, appendLine, applyHostMessage, initialChatState, type ChatState } from "./state.js"
+import {
+  activityLabel,
+  addSubmittedPrompt,
+  appendLine,
+  applyHostMessage,
+  initialChatState,
+  toggleActivityGroup,
+  type ActivityGroup,
+  type ChatLine,
+  type ChatLineKind,
+  type ChatState,
+} from "./state.js"
+import { mentionRange, WorkspaceFiles, type MentionRange } from "./workspace-files.js"
 
 const INPUT_MAX_HEIGHT = 8
+const SUGGESTION_ROWS = 6
+
+const LEFT_BORDER: BorderCharacters = {
+  topLeft: "",
+  topRight: "",
+  bottomLeft: "",
+  bottomRight: "",
+  horizontal: " ",
+  vertical: "┃",
+  topT: "",
+  bottomT: "",
+  leftT: "",
+  rightT: "",
+  cross: "",
+}
 
 class PromptTextarea extends TextareaRenderable {
   onLayoutResizeCallback?: (height: number) => void
@@ -30,14 +61,38 @@ export interface ChatViewOptions {
   title: string
   version: string
   noColor?: boolean
+  fileRoot?: string
   onCommand: (command: TuiCommand) => void
 }
 
-interface SlashRow {
+interface SuggestionRow {
   box: BoxRenderable
   marker: TextRenderable
   name: TextRenderable
   description: TextRenderable
+}
+
+interface SuggestionItem {
+  name: string
+  value: string
+  description: string
+}
+
+interface SuggestionState {
+  mode: "slash" | "file" | undefined
+  items: SuggestionItem[]
+  mention?: MentionRange
+  scanning: boolean
+}
+
+interface LineView {
+  id: number
+  kind: ChatLineKind
+  container: BoxRenderable
+  body: TextRenderable | MarkdownRenderable
+  details?: BoxRenderable
+  signature: string
+  detailsSignature: string
 }
 
 export class ChatView {
@@ -47,15 +102,20 @@ export class ChatView {
   private readonly root: BoxRenderable
   private readonly transcript: ScrollBoxRenderable
   private readonly status: TextRenderable
-  private readonly slashPanel: BoxRenderable
-  private readonly slashRows: SlashRow[] = []
+  private readonly suggestionPanel: BoxRenderable
+  private readonly suggestionTitle: TextRenderable
+  private readonly suggestionRows: SuggestionRow[] = []
   private readonly meta: TextRenderable
   private readonly input: PromptTextarea
   private readonly prompt: BoxRenderable
-  private readonly lineNodes: TextRenderable[] = []
+  private readonly syntaxStyle: SyntaxStyle
+  private readonly fileIndex: WorkspaceFiles
+  private readonly lineViews = new Map<number, LineView>()
   private state: ChatState = initialChatState()
-  private slashIndex = 0
-  private slashSignature = ""
+  private suggestionIndex = 0
+  private suggestionSignature = ""
+  private suggestionHidden = false
+  private filesRequested = false
   private hostClipboard: HostClipboardService | null = null
   private destroyed = false
 
@@ -63,6 +123,8 @@ export class ChatView {
     this.renderer = renderer
     this.noColor = options.noColor === true
     this.onCommand = options.onCommand
+    this.syntaxStyle = createChatSyntaxStyle(renderer, this.noColor)
+    this.fileIndex = new WorkspaceFiles(options.fileRoot ?? process.cwd())
 
     this.root = new BoxRenderable(renderer, {
       id: "qyvora-chat-root",
@@ -75,19 +137,26 @@ export class ChatView {
       id: "qyvora-chat-header",
       width: "100%",
       height: 1,
-      backgroundColor: this.noColor ? undefined : theme.surface,
+      flexShrink: 0,
+      paddingLeft: 2,
+      paddingRight: 2,
     })
     header.add(
       new TextRenderable(renderer, {
         id: "qyvora-chat-title",
         content: `${options.title}  ${options.version}`,
+        height: 1,
         fg: this.noColor ? undefined : theme.accent,
       }),
     )
 
     this.meta = new TextRenderable(renderer, {
       id: "qyvora-chat-meta",
-      content: "session=pending",
+      content: "connecting…",
+      height: 1,
+      wrapMode: "none",
+      paddingLeft: 2,
+      paddingRight: 2,
       fg: this.noColor ? undefined : theme.textMuted,
     })
 
@@ -99,37 +168,61 @@ export class ChatView {
       stickyScroll: true,
       stickyStart: "bottom",
       scrollY: true,
-      border: true,
-      borderColor: this.noColor ? undefined : theme.border,
+      border: false,
       backgroundColor: this.noColor ? undefined : theme.canvas,
-      viewportOptions: {
-        paddingLeft: 1,
-        paddingRight: 1,
+      scrollbarOptions: {
+        width: 1,
+        trackOptions: {
+          backgroundColor: this.noColor ? undefined : theme.canvas,
+          foregroundColor: this.noColor ? undefined : theme.border,
+        },
+      },
+      contentOptions: {
+        paddingLeft: 2,
+        paddingRight: 2,
         paddingTop: 1,
-        paddingBottom: 1,
+        paddingBottom: 0,
       },
     })
 
+    const statusRow = new BoxRenderable(renderer, {
+      id: "qyvora-chat-status-row",
+      width: "100%",
+      height: 1,
+      flexShrink: 0,
+      paddingLeft: 2,
+      paddingRight: 2,
+    })
     this.status = new TextRenderable(renderer, {
       id: "qyvora-chat-status",
       height: 1,
+      wrapMode: "none",
       fg: this.noColor ? undefined : theme.textMuted,
     })
+    statusRow.add(this.status)
 
-    this.slashPanel = new BoxRenderable(renderer, {
+    this.suggestionPanel = new BoxRenderable(renderer, {
       id: "qyvora-chat-slash-panel",
       width: "100%",
       height: 0,
       visible: false,
       flexShrink: 0,
-      border: true,
+      border: ["left"],
+      customBorderChars: LEFT_BORDER,
       borderColor: this.noColor ? undefined : theme.border,
       backgroundColor: this.noColor ? undefined : theme.panel,
-      title: " commands ",
-      titleColor: this.noColor ? undefined : theme.accent,
-      paddingLeft: 0,
-      paddingRight: 0,
+      paddingLeft: 1,
+      paddingRight: 1,
     })
+    this.suggestionTitle = new TextRenderable(renderer, {
+      id: "qyvora-chat-suggestion-title",
+      content: "",
+      width: "100%",
+      height: 1,
+      fg: this.noColor ? undefined : theme.textMuted,
+    })
+    this.suggestionPanel.add(this.suggestionTitle)
+
     for (const command of SLASH_COMMANDS) {
       const row = new BoxRenderable(renderer, {
         id: `qyvora-chat-slash-${command.name.slice(1)}`,
@@ -137,8 +230,6 @@ export class ChatView {
         height: 1,
         flexDirection: "row",
         alignItems: "center",
-        paddingLeft: 1,
-        paddingRight: 1,
       })
       const marker = new TextRenderable(renderer, {
         id: `qyvora-chat-slash-${command.name.slice(1)}-marker`,
@@ -150,7 +241,7 @@ export class ChatView {
       const name = new TextRenderable(renderer, {
         id: `qyvora-chat-slash-${command.name.slice(1)}-name`,
         content: "",
-        width: 12,
+        width: 14,
         height: 1,
         fg: this.noColor ? undefined : theme.textSecondary,
       })
@@ -164,31 +255,33 @@ export class ChatView {
       row.add(marker)
       row.add(name)
       row.add(description)
-      this.slashPanel.add(row)
-      this.slashRows.push({ box: row, marker, name, description })
+      this.suggestionPanel.add(row)
+      this.suggestionRows.push({ box: row, marker, name, description })
     }
 
-    const prompt = new BoxRenderable(renderer, {
+    this.prompt = new BoxRenderable(renderer, {
       id: "qyvora-chat-prompt",
       width: "100%",
       minHeight: 3,
-      border: true,
+      flexShrink: 0,
+      border: ["left"],
+      customBorderChars: LEFT_BORDER,
       borderColor: this.noColor ? undefined : theme.accent,
       backgroundColor: this.noColor ? undefined : theme.surface,
-      title: " message ",
-      titleColor: this.noColor ? undefined : theme.accent,
-      paddingLeft: 1,
-      paddingRight: 1,
+      paddingTop: 1,
+      paddingBottom: 1,
+      paddingLeft: 2,
+      paddingRight: 2,
     })
 
     this.input = new PromptTextarea(renderer, {
       id: "qyvora-chat-input",
-      width: Math.max(1, renderer.width - 4),
+      width: Math.max(1, renderer.width - 6),
       minHeight: 1,
       maxHeight: INPUT_MAX_HEIGHT,
       wrapMode: "word",
       initialValue: "",
-      placeholder: "Ask, give a goal, or type /help",
+      placeholder: "Ask, give a goal, @ files, or type /help",
       placeholderColor: this.noColor ? undefined : theme.textMuted,
       textColor: this.noColor ? undefined : theme.textPrimary,
       backgroundColor: this.noColor ? undefined : theme.surface,
@@ -203,20 +296,22 @@ export class ChatView {
         { name: "kpenter", shift: true, action: "newline" },
       ],
       onSubmit: () => this.submit(this.input.plainText),
-      onContentChange: () => this.renderSlashMenu(),
+      onContentChange: () => {
+        this.suggestionHidden = false
+        this.renderSuggestions()
+      },
     })
-    this.prompt = prompt
     this.input.focus()
     this.input.onLayoutResizeCallback = (height) => this.syncPromptHeight(height)
-    prompt.add(this.input)
+    this.prompt.add(this.input)
     renderer.on("resize", this.handleResize)
 
     this.root.add(header)
     this.root.add(this.meta)
     this.root.add(this.transcript)
-    this.root.add(this.status)
-    this.root.add(this.slashPanel)
-    this.root.add(prompt)
+    this.root.add(statusRow)
+    this.root.add(this.suggestionPanel)
+    this.root.add(this.prompt)
     renderer.root.add(this.root)
 
     renderer.keyInput.on("keypress", this.handleKey)
@@ -226,75 +321,330 @@ export class ChatView {
 
   private renderState(): void {
     const session = this.state.session
-    const selection = session?.provider ? `  ${session.provider}/${session.model ?? "default"}` : ""
+    const selection = session?.provider ? `${session.provider}/${session.model ?? "default"}` : ""
     this.meta.content = session
-      ? `session=${session.sessionId}${selection}  runner=${session.runner}`
-      : "session=pending"
-    this.status.content = this.state.busy
-      ? "working — ctrl+c or esc: cancel"
-      : this.state.done
-        ? "turn complete — type /help for commands  esc: quit"
-        : "ready — enter: send  /help: commands  esc: quit"
-    this.renderSlashMenu()
+      ? `${selection}${selection ? "  ·  " : ""}session ${session.sessionId}  ·  ${session.runner}`
+      : "connecting…"
 
-    while (this.lineNodes.length < this.state.lines.length) {
-      const line = this.state.lines[this.lineNodes.length]!
-      const node = new TextRenderable(this.renderer, {
-        id: `qyvora-chat-line-${line.id}`,
-        content: line.text,
-        width: "100%",
-        wrapMode: "word",
-        fg: this.noColor ? undefined : lineColor(line.kind),
-      })
-      this.lineNodes.push(node)
-      this.transcript.add(node)
+    const running = this.runningActivity()
+    const hasActivity = this.state.lines.some((line) => line.kind === "activity")
+    const hints = ["/help: commands", "esc: quit"]
+    if (hasActivity) hints.unshift("ctrl+t: tools")
+    this.status.content = this.state.busy
+      ? `working${running ? ` — ${running.tool}` : ""}  ·  ctrl+c / esc: cancel`
+      : this.state.done
+        ? `turn complete  ·  ${hints.join("  ·  ")}`
+        : `ready  ·  enter: send  ·  ${hints.join("  ·  ")}`
+
+    this.syncLineViews()
+    this.renderSuggestions()
+  }
+
+  private runningActivity() {
+    for (let index = this.state.lines.length - 1; index >= 0; index--) {
+      const line = this.state.lines[index]!
+      if (line.kind !== "activity" || !line.activity) continue
+      return line.activity.items.find((item) => item.status === "running")
+    }
+    return undefined
+  }
+
+  private syncLineViews(): void {
+    const live = new Set<number>()
+    for (const line of this.state.lines) {
+      live.add(line.id)
+      let view = this.lineViews.get(line.id)
+      if (!view || view.kind !== line.kind) {
+        view?.container.destroyRecursively()
+        view = this.createLineView(line)
+        this.lineViews.set(line.id, view)
+        this.transcript.add(view.container)
+      }
+      this.updateLineView(view, line)
+    }
+    for (const [id, view] of this.lineViews) {
+      if (live.has(id)) continue
+      view.container.destroyRecursively()
+      this.lineViews.delete(id)
     }
   }
 
-  private renderSlashMenu(): void {
-    const suggestions = slashSuggestions(this.input.plainText)
-    const signature = suggestions.map((command) => command.name).join("|")
-    if (signature !== this.slashSignature) {
-      this.slashSignature = signature
-      this.slashIndex = 0
+  private createLineView(line: ChatLine): LineView {
+    if (line.kind === "activity") return this.createActivityView(line)
+    if (line.kind === "assistant") return this.createAssistantView(line)
+
+    const isUser = line.kind === "user"
+    const container = new BoxRenderable(this.renderer, {
+      id: `qyvora-chat-row-${line.id}`,
+      width: "100%",
+      flexShrink: 0,
+      border: isUser ? ["left"] : false,
+      customBorderChars: isUser ? LEFT_BORDER : undefined,
+      borderColor: isUser && !this.noColor ? theme.accent : undefined,
+      backgroundColor: isUser && !this.noColor ? theme.surface : undefined,
+      paddingTop: isUser ? 1 : 0,
+      paddingBottom: isUser ? 1 : 0,
+      paddingLeft: isUser ? 2 : 3,
+      paddingRight: 1,
+      marginTop: isUser ? 1 : 0,
+    })
+    const body = new TextRenderable(this.renderer, {
+      id: `qyvora-chat-line-${line.id}`,
+      content: line.text,
+      width: "100%",
+      wrapMode: "word",
+      fg: this.noColor ? undefined : isUser ? theme.textPrimary : lineColor(line.kind),
+    })
+    container.add(body)
+    return {
+      id: line.id,
+      kind: line.kind,
+      container,
+      body,
+      signature: line.text,
+      detailsSignature: "",
     }
-    if (suggestions.length === 0) {
-      this.slashPanel.visible = false
-      this.slashPanel.height = 0
+  }
+
+  private createAssistantView(line: ChatLine): LineView {
+    const container = new BoxRenderable(this.renderer, {
+      id: `qyvora-chat-row-${line.id}`,
+      width: "100%",
+      flexShrink: 0,
+      flexDirection: "column",
+      paddingLeft: 3,
+      paddingRight: 1,
+      marginTop: 1,
+    })
+    const body = new MarkdownRenderable(this.renderer, {
+      id: `qyvora-chat-line-${line.id}`,
+      content: line.text.trim(),
+      syntaxStyle: this.syntaxStyle,
+      fg: this.noColor ? undefined : theme.textPrimary,
+      bg: this.noColor ? undefined : theme.canvas,
+      width: "100%",
+      conceal: true,
+      tableOptions: {
+        style: "grid",
+        cellPaddingX: 1,
+        borderColor: this.noColor ? undefined : theme.border,
+      },
+    })
+    container.add(body)
+    return {
+      id: line.id,
+      kind: line.kind,
+      container,
+      body,
+      signature: line.text,
+      detailsSignature: "",
+    }
+  }
+
+  private createActivityView(line: ChatLine): LineView {
+    const container = new BoxRenderable(this.renderer, {
+      id: `qyvora-chat-row-${line.id}`,
+      width: "100%",
+      flexShrink: 0,
+      flexDirection: "column",
+      paddingLeft: 3,
+      paddingRight: 1,
+      marginTop: 1,
+    })
+    const body = new TextRenderable(this.renderer, {
+      id: `qyvora-chat-line-${line.id}`,
+      content: "",
+      width: "100%",
+      wrapMode: "word",
+      fg: this.noColor ? undefined : theme.textMuted,
+    })
+    body.onMouseUp = () => this.toggleActivityLine(line.id)
+    const details = new BoxRenderable(this.renderer, {
+      id: `qyvora-chat-activity-${line.id}`,
+      width: "100%",
+      flexDirection: "column",
+      paddingLeft: 2,
+      visible: false,
+    })
+    container.add(body)
+    container.add(details)
+    return {
+      id: line.id,
+      kind: line.kind,
+      container,
+      body,
+      details,
+      signature: "",
+      detailsSignature: "",
+    }
+  }
+
+  private updateLineView(view: LineView, line: ChatLine): void {
+    if (line.kind === "activity") {
+      this.updateActivityView(view, line)
       return
     }
-    if (this.slashIndex >= suggestions.length) {
-      this.slashIndex = 0
-    }
-    this.slashPanel.visible = true
-    this.slashPanel.height = suggestions.length + 2
-    this.slashPanel.title = ` commands  ${this.slashIndex + 1}/${suggestions.length}  up/down  tab complete `
+    if (view.signature === line.text) return
+    view.signature = line.text
+    view.body.content = line.kind === "assistant" ? line.text.trim() : line.text
+  }
 
-    for (let index = 0; index < this.slashRows.length; index++) {
-      const row = this.slashRows[index]!
-      const command = suggestions[index]
-      if (!command) {
+  private updateActivityView(view: LineView, line: ChatLine): void {
+    const details = view.details
+    if (!details || !line.activity) return
+    const group = line.activity
+    const running = group.items.find((item) => item.status === "running")
+    const failed = group.items.some((item) => item.status === "failed")
+    const icon = running ? "✱" : group.expanded ? "−" : "+"
+    const signature = `${running?.tool ?? ""}|${failed}|${group.expanded}|${activityLabel(group)}`
+    if (view.signature !== signature) {
+      view.signature = signature
+      view.body.content = `${icon} ${activityLabel(group)}`
+      view.body.fg = this.noColor ? undefined : running ? theme.accent : failed ? theme.danger : theme.textMuted
+    }
+    details.visible = group.expanded
+    const detailsSignature = JSON.stringify(group.items)
+    if (view.detailsSignature === detailsSignature) return
+    view.detailsSignature = detailsSignature
+    for (const child of details.getChildren()) child.destroyRecursively()
+    group.items.forEach((item, index) => {
+      details.add(
+        new TextRenderable(this.renderer, {
+          id: `qyvora-chat-activity-${line.id}-${index}`,
+          content: activityDetail(item),
+          width: "100%",
+          wrapMode: "word",
+          fg: this.noColor
+            ? undefined
+            : item.status === "failed"
+              ? theme.danger
+              : item.status === "running"
+                ? theme.accent
+                : theme.textSecondary,
+        }),
+      )
+    })
+  }
+
+  private renderSuggestions(): void {
+    const suggestion = this.currentSuggestions()
+    const signature = `${suggestion.mode ?? ""}:${suggestion.scanning}:${suggestion.items.map((item) => item.name).join("|")}`
+    if (signature !== this.suggestionSignature) {
+      this.suggestionSignature = signature
+      this.suggestionIndex = 0
+    }
+
+    if (this.suggestionHidden || !suggestion.mode) {
+      this.suggestionPanel.visible = false
+      this.suggestionPanel.height = 0
+      return
+    }
+
+    const count = suggestion.items.length
+    if (count === 0 && !suggestion.scanning) {
+      this.suggestionPanel.visible = false
+      this.suggestionPanel.height = 0
+      return
+    }
+    if (this.suggestionIndex >= count) this.suggestionIndex = 0
+
+    const visible = Math.min(SUGGESTION_ROWS, count)
+    const start = Math.max(0, Math.min(this.suggestionIndex - visible + 1, count - visible))
+    this.suggestionPanel.visible = true
+    this.suggestionPanel.height = visible + 1
+    this.suggestionTitle.content =
+      suggestion.mode === "file"
+        ? `files${suggestion.scanning ? " · scanning…" : count > 0 ? `  ${this.suggestionIndex + 1}/${count}  up/down  tab complete` : ""}`
+        : `commands  ${this.suggestionIndex + 1}/${count}  up/down  tab complete`
+
+    for (let index = 0; index < this.suggestionRows.length; index++) {
+      const row = this.suggestionRows[index]!
+      const item = suggestion.items[start + index]
+      if (!item || index >= SUGGESTION_ROWS) {
         row.box.visible = false
         continue
       }
-      const selected = index === this.slashIndex
+      const selected = start + index === this.suggestionIndex
       row.box.visible = true
       row.box.backgroundColor = selected && !this.noColor ? theme.panelSelected : undefined
       row.marker.content = selected ? "> " : "  "
       row.marker.fg = this.noColor ? undefined : selected ? theme.accent : theme.textMuted
-      row.name.content = command.name
+      row.name.width = suggestion.mode === "file" ? 36 : 14
+      row.name.content = item.name
       row.name.fg = this.noColor ? undefined : selected ? theme.accent : theme.textSecondary
-      row.description.content = command.description
+      row.description.content = item.description
       row.description.fg = this.noColor ? undefined : selected ? theme.panelText : theme.textMuted
     }
   }
 
-  private completeSlashCommand(): void {
-    const suggestion = slashSuggestions(this.input.plainText)[this.slashIndex]
-    if (!suggestion) return
-    this.input.setText(suggestion.name)
-    this.input.cursorOffset = this.input.plainText.length
-    this.renderSlashMenu()
+  private currentSuggestions(): SuggestionState {
+    if (this.suggestionHidden || this.destroyed) return { mode: undefined, items: [], scanning: false }
+    const text = this.input.plainText
+    const mention = mentionRange(text, this.input.cursorOffset)
+    if (mention) {
+      if (!this.fileIndex.ready && !this.filesRequested) {
+        this.filesRequested = true
+        void this.fileIndex
+          .ensureLoaded()
+          .then(() => {
+            this.filesRequested = false
+            if (!this.destroyed) this.renderSuggestions()
+          })
+          .catch(() => {
+            this.filesRequested = false
+          })
+      }
+      const items = this.fileIndex.suggest(mention.query, 40).map((file) => ({
+        name: file.path,
+        value: file.path,
+        description: file.kind,
+      }))
+      return { mode: "file", items, mention, scanning: !this.fileIndex.ready }
+    }
+    const commands = slashSuggestions(text)
+    return {
+      mode: commands.length > 0 ? "slash" : undefined,
+      items: commands.map((command) => ({
+        name: command.name,
+        value: command.name,
+        description: command.description,
+      })),
+      scanning: false,
+    }
+  }
+
+  private completeSuggestion(): void {
+    const suggestion = this.currentSuggestions()
+    const selected = suggestion.items[this.suggestionIndex]
+    if (!suggestion.mode || !selected) return
+    const text = this.input.plainText
+    if (suggestion.mode === "file" && suggestion.mention) {
+      const inserted = `@${selected.value}`
+      const before = text.slice(0, suggestion.mention.start)
+      const after = text.slice(suggestion.mention.end)
+      const next = `${before}${inserted} ${after}`
+      this.input.setText(next)
+      this.input.cursorOffset = before.length + inserted.length + 1
+    } else {
+      const token = text.trimStart().split(/\s+/, 1)[0]?.toLowerCase() ?? ""
+      const trimmed = text.trimStart()
+      const rest = trimmed.slice(token.length)
+      const next = `${selected.value}${rest}`
+      this.input.setText(next)
+      this.input.cursorOffset = next.length
+    }
+    this.suggestionHidden = false
+    this.renderSuggestions()
+  }
+
+  private submitSelectedSlash(): void {
+    const suggestion = this.currentSuggestions()
+    const selected = suggestion.items[this.suggestionIndex]
+    if (!selected || suggestion.mode !== "slash") return
+    const text = this.input.plainText.trim()
+    const token = text.split(/\s+/, 1)[0]?.toLowerCase() ?? ""
+    if (token === selected.value) this.submit(text)
+    else this.submit(`${selected.value}${text.slice(token.length)}`)
   }
 
   private submit(value: string): void {
@@ -319,6 +669,15 @@ export class ChatView {
 
   getState(): ChatState {
     return this.state
+  }
+
+  private toggleActivityLine(id?: number): void {
+    if (this.destroyed) return
+    if (this.renderer.getSelection()?.getSelectedText()) return
+    const next = toggleActivityGroup(this.state, id)
+    if (next === this.state) return
+    this.state = next
+    this.renderState()
   }
 
   private readonly handleSelection = (selection: Selection): void => {
@@ -346,7 +705,7 @@ export class ChatView {
 
   private readonly handleResize = (width: number, _height: number): void => {
     if (this.destroyed) return
-    this.input.width = Math.max(1, width - 4)
+    this.input.width = Math.max(1, width - 6)
     this.syncPromptHeight(this.input.height)
   }
 
@@ -361,8 +720,19 @@ export class ChatView {
       key.preventDefault()
       return
     }
+    if (key.ctrl && key.name === "t") {
+      key.preventDefault()
+      this.toggleActivityLine()
+      return
+    }
+    const suggestion = this.currentSuggestions()
     if (key.name === "escape") {
       key.preventDefault()
+      if (this.suggestionPanel.visible) {
+        this.suggestionHidden = true
+        this.renderSuggestions()
+        return
+      }
       if (this.input.plainText.length > 0) {
         this.input.clear()
         return
@@ -390,32 +760,31 @@ export class ChatView {
       this.input.insertText("\n")
       return
     }
-    if (this.slashPanel.visible && (key.name === "up" || key.name === "down")) {
-      const count = slashSuggestions(this.input.plainText).length
+    if (this.suggestionPanel.visible && (key.name === "up" || key.name === "down")) {
+      const count = suggestion.items.length
       if (count > 0) {
         key.preventDefault()
-        this.slashIndex = (this.slashIndex + (key.name === "down" ? 1 : count - 1)) % count
-        this.renderSlashMenu()
+        this.suggestionIndex = (this.suggestionIndex + (key.name === "down" ? 1 : count - 1)) % count
+        this.renderSuggestions()
       }
       return
     }
-    if (this.slashPanel.visible && (key.name === "enter" || key.name === "return")) {
-      const suggestions = slashSuggestions(this.input.plainText)
-      const selected = suggestions[this.slashIndex]
-      if (selected) {
+    if (this.suggestionPanel.visible && (key.name === "enter" || key.name === "return")) {
+      if (suggestion.mode === "file" && suggestion.items.length > 0) {
         key.preventDefault()
-        const text = this.input.plainText.trim()
-        const token = text.split(/\s+/, 1)[0]?.toLowerCase() ?? ""
-        if (token === selected.name) this.submit(text)
-        else this.submit(`${selected.name}${text.slice(token.length)}`)
+        this.completeSuggestion()
+        return
+      }
+      if (suggestion.mode === "slash" && suggestion.items.length > 0) {
+        key.preventDefault()
+        this.submitSelectedSlash()
         return
       }
     }
     if (key.name === "tab") {
-      const suggestion = slashSuggestions(this.input.plainText)[this.slashIndex]
-      if (suggestion) {
+      if (this.suggestionPanel.visible && suggestion.items.length > 0) {
         key.preventDefault()
-        this.completeSlashCommand()
+        this.completeSuggestion()
       }
       return
     }
@@ -433,9 +802,19 @@ export class ChatView {
     this.renderer.keyInput.off("keypress", this.handleKey)
     this.renderer.off(CliRenderEvents.SELECTION, this.handleSelection)
     this.renderer.off("resize", this.handleResize)
+    this.lineViews.clear()
     this.root.destroyRecursively()
+    this.syntaxStyle.destroy()
     const host = this.hostClipboard
     this.hostClipboard = null
     if (host) void host.dispose().catch(() => {})
   }
+}
+
+function activityDetail(item: ActivityGroup["items"][number]): string {
+  const mark = item.status === "running" ? "·" : item.status === "failed" ? "✗" : "✓"
+  if (item.status === "completed") return `${mark} ${item.tool}`
+  if (item.status === "running") return `${mark} ${item.tool}  running`
+  const detail = item.detail.replace(/^failed[:\s]*/i, "").trim()
+  return detail ? `${mark} ${item.tool}  failed: ${detail}` : `${mark} ${item.tool}  failed`
 }

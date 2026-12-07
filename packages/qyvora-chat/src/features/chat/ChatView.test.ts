@@ -1,5 +1,8 @@
 import { describe, expect, test } from "bun:test"
-import type { ScrollBoxRenderable } from "@opentui/core"
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import type { ScrollBoxRenderable, TextareaRenderable } from "@opentui/core"
 import { createTestRenderer } from "@opentui/core/testing"
 import { ChatView } from "./ChatView.js"
 import type { TuiCommand } from "../../core/protocol.js"
@@ -16,13 +19,17 @@ describe("ChatView slash menu", () => {
     await setup.flush()
     const frame = setup.captureCharFrame()
     const lines = frame.split("\n")
-    const commandLines = ["/setup", "/auth", "/provider", "/model", "/session", "/logout"].map((name) =>
+    const commandLines = ["/setup", "/auth", "/provider", "/models", "/model", "/session"].map((name) =>
       lines.findIndex((line) => line.includes(name)),
     )
 
     expect(frame).toContain("commands")
     for (const line of commandLines) expect(line).toBeGreaterThan(-1)
     expect(commandLines).toEqual([...commandLines].sort((left, right) => left - right))
+
+    for (let index = 0; index < 7; index++) setup.mockInput.pressArrow("down")
+    await setup.flush()
+    expect(setup.captureCharFrame()).toContain("/logout")
 
     view.destroy()
     await setup.dispose()
@@ -351,7 +358,7 @@ describe("ChatView selection copy", () => {
 
     const line = setup.renderer.root.findDescendantById("qyvora-chat-line-2")
     expect(line).toBeDefined()
-    await setup.mockMouse.drag(line!.x + 1, line!.y, line!.x + 8, line!.y)
+    await setup.mockMouse.drag(line!.x, line!.y, line!.x + 8, line!.y)
     await setup.flush()
 
     expect(copied).toContain("co")
@@ -378,7 +385,7 @@ describe("ChatView selection copy", () => {
 
     const line = setup.renderer.root.findDescendantById("qyvora-chat-line-2")
     expect(line).toBeDefined()
-    await setup.mockMouse.drag(line!.x + 1, line!.y, line!.x + 8, line!.y)
+    await setup.mockMouse.drag(line!.x, line!.y, line!.x + 8, line!.y)
     await setup.flush()
     expect(copied).toContain("co")
 
@@ -391,5 +398,93 @@ describe("ChatView selection copy", () => {
 
     view.destroy()
     await setup.dispose()
+  })
+})
+
+describe("ChatView markdown", () => {
+  test("renders assistant markdown instead of raw syntax markers", async () => {
+    const setup = await createTestRenderer({ width: 90, height: 30 })
+    const view = new ChatView(setup.renderer, {
+      title: "QYVORA",
+      version: "test",
+      onCommand: () => {},
+    })
+    view.applyMessage({
+      type: "event",
+      event: {
+        type: "message",
+        role: "assistant",
+        text: "## Findings\n\nThis is **bold** and `inline code`.\n\n```ts\nconst answer = 42\n```",
+      },
+    })
+    await setup.flush()
+
+    const frame = setup.captureCharFrame()
+    expect(frame).toContain("Findings")
+    expect(frame).toContain("bold")
+    expect(frame).toContain("inline code")
+    expect(frame).toContain("const answer = 42")
+    expect(frame).not.toContain("**bold**")
+
+    view.destroy()
+    await setup.dispose()
+  })
+})
+
+describe("ChatView tool activity", () => {
+  test("groups tool calls and expands details with ctrl+t", async () => {
+    const setup = await createTestRenderer({ width: 90, height: 30 })
+    const view = new ChatView(setup.renderer, {
+      title: "QYVORA",
+      version: "test",
+      onCommand: () => {},
+    })
+    view.applyMessage({ type: "event", event: { type: "tool", tool: "write_file", text: "started call-1" } })
+    view.applyMessage({ type: "event", event: { type: "tool", tool: "write_file", text: "completed" } })
+    await setup.flush()
+
+    let frame = setup.captureCharFrame()
+    expect(frame).toContain("write_file")
+    expect(frame).not.toContain("started call-1")
+    expect(frame).not.toContain("✓ write_file")
+
+    setup.mockInput.pressKey("t", { ctrl: true })
+    await setup.flush()
+    frame = setup.captureCharFrame()
+    expect(frame).toContain("✓ write_file")
+
+    view.destroy()
+    await setup.dispose()
+  })
+})
+
+describe("ChatView file suggestions", () => {
+  test("suggests workspace files after an @ mention and completes them", async () => {
+    const root = mkdtempSync(join(tmpdir(), "qyvora-chat-files-"))
+    try {
+      writeFileSync(join(root, "app.ts"), "export {}\n")
+      const setup = await createTestRenderer({ width: 90, height: 30 })
+      const view = new ChatView(setup.renderer, {
+        title: "QYVORA",
+        version: "test",
+        fileRoot: root,
+        onCommand: () => {},
+      })
+      await setup.mockInput.typeText("@app")
+      await new Promise((resolve) => setTimeout(resolve, 50))
+      await setup.flush()
+
+      expect(setup.captureCharFrame()).toContain("app.ts")
+      setup.mockInput.pressTab()
+      await setup.flush()
+
+      const input = setup.renderer.root.findDescendantById("qyvora-chat-input") as unknown as TextareaRenderable
+      expect(input.plainText).toContain("@app.ts")
+
+      view.destroy()
+      await setup.dispose()
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
   })
 })

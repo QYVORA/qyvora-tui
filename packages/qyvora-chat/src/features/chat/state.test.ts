@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { addSubmittedPrompt, applyHostMessage, eventToLine, initialChatState } from "./state.js"
+import { addSubmittedPrompt, applyHostMessage, eventToLine, initialChatState, toggleActivityGroup } from "./state.js"
 
 describe("eventToLine", () => {
   test("maps message roles", () => {
@@ -78,5 +78,56 @@ describe("applyHostMessage", () => {
     expect(cleared.lines).toHaveLength(1)
     expect(cleared.lines[0]?.kind).toBe("status")
     expect(cleared.busy).toBe(withOutput.busy)
+  })
+})
+
+describe("tool activity", () => {
+  test("groups consecutive tool events into one compact activity line", () => {
+    const started = applyHostMessage(initialChatState(), {
+      type: "event",
+      event: { type: "tool", tool: "write_file", text: "started call-1" },
+    })
+    expect(started.lines.at(-1)?.kind).toBe("activity")
+    expect(started.lines.at(-1)?.activity?.items).toEqual([
+      { tool: "write_file", callId: "call-1", status: "running", detail: "started call-1" },
+    ])
+
+    const completed = applyHostMessage(started, {
+      type: "event",
+      event: { type: "tool", tool: "write_file", text: "completed" },
+    })
+    expect(completed.lines.filter((line) => line.kind === "activity")).toHaveLength(1)
+    expect(completed.lines.at(-1)?.activity?.items[0]?.status).toBe("completed")
+    expect(completed.lines.at(-1)?.text).toBe("write_file")
+  })
+
+  test("expands failed operations and settles running tools when a turn ends", () => {
+    const started = applyHostMessage(initialChatState(), {
+      type: "event",
+      event: { type: "tool", tool: "delete_path", text: "started call-2" },
+    })
+    const failed = applyHostMessage(started, {
+      type: "event",
+      event: { type: "tool", tool: "delete_path", text: "failed: permission denied" },
+    })
+    expect(failed.lines.at(-1)?.activity?.expanded).toBe(true)
+    expect(failed.lines.at(-1)?.activity?.items[0]?.status).toBe("failed")
+
+    const running = applyHostMessage(initialChatState(), {
+      type: "event",
+      event: { type: "tool", tool: "read_file", text: "started call-3" },
+    })
+    const settled = applyHostMessage(running, { type: "done", ok: false, error: "cancelled" })
+    expect(settled.lines.find((line) => line.kind === "activity")?.activity?.items[0]?.status).toBe("failed")
+  })
+
+  test("toggles the most recent activity group", () => {
+    const started = applyHostMessage(initialChatState(), {
+      type: "event",
+      event: { type: "tool", tool: "write_file", text: "started call-1" },
+    })
+    const toggled = toggleActivityGroup(started)
+    expect(toggled.lines.at(-1)?.activity?.expanded).toBe(true)
+    expect(toggleActivityGroup(toggled).lines.at(-1)?.activity?.expanded).toBe(false)
   })
 })
