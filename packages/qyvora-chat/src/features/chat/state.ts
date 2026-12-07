@@ -13,6 +13,8 @@ export interface ChatSession {
   version: string
   sessionId: string
   runner: string
+  provider?: string
+  model?: string
 }
 
 export interface ChatState {
@@ -91,6 +93,8 @@ export function applyHostMessage(state: ChatState, message: HostMessage): ChatSt
           version: message.version,
           sessionId: message.sessionId,
           runner: message.runner,
+          provider: message.provider,
+          model: message.model,
         },
       }
     case "event": {
@@ -100,6 +104,15 @@ export function applyHostMessage(state: ChatState, message: HostMessage): ChatSt
     case "done": {
       const next = { ...state, busy: false, done: true }
       return message.ok ? next : appendLine(next, "error", `error: ${message.error ?? "request failed"}`)
+    }
+    case "clear": {
+      const initial = initialChatState()
+      return {
+        ...initial,
+        session: state.session,
+        ready: state.ready,
+        busy: state.busy,
+      }
     }
   }
 }

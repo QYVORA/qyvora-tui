@@ -17,6 +17,8 @@ export interface SessionMessage {
   version: string
   sessionId: string
   runner: string
+  provider?: string
+  model?: string
 }
 
 export interface EventMessage {
@@ -30,7 +32,11 @@ export interface DoneMessage {
   error?: string
 }
 
-export type HostMessage = SessionMessage | EventMessage | DoneMessage
+export interface ClearMessage {
+  type: "clear"
+}
+
+export type HostMessage = SessionMessage | EventMessage | DoneMessage | ClearMessage
 
 export interface ReadyCommand {
   type: "ready"
@@ -79,13 +85,18 @@ export function decodeHostMessage(line: string): HostMessage | undefined {
     ) {
       return undefined
     }
-    return {
+    const session: SessionMessage = {
       type: "session",
       title: raw.title,
       version: raw.version,
       sessionId: raw.sessionId,
       runner: raw.runner,
     }
+    const provider = optionalString(raw.provider)
+    if (provider !== undefined) session.provider = provider
+    const model = optionalString(raw.model)
+    if (model !== undefined) session.model = model
+    return session
   }
 
   if (raw.type === "event") {
@@ -96,6 +107,10 @@ export function decodeHostMessage(line: string): HostMessage | undefined {
   if (raw.type === "done") {
     if (typeof raw.ok !== "boolean") return undefined
     return { type: "done", ok: raw.ok, error: optionalString(raw.error) }
+  }
+
+  if (raw.type === "clear") {
+    return { type: "clear" }
   }
 
   return undefined

@@ -22,6 +22,23 @@ describe("decodeHostMessage", () => {
     })
   })
 
+  test("decodes provider metadata and clear messages", () => {
+    expect(
+      decodeHostMessage(
+        JSON.stringify({
+          type: "session",
+          title: "QYVORA / AGENT",
+          version: "0.3.0",
+          sessionId: "ai-1",
+          runner: "qyvora-ai-agent",
+          provider: "gemini",
+          model: "gemini-3.5-flash-lite",
+        }),
+      ),
+    ).toMatchObject({ provider: "gemini", model: "gemini-3.5-flash-lite" })
+    expect(decodeHostMessage(JSON.stringify({ type: "clear" }))).toEqual({ type: "clear" })
+  })
+
   test("decodes event and done messages", () => {
     expect(decodeHostMessage(JSON.stringify({ type: "event", event: { type: "status", status: "thinking" } }))).toEqual(
       { type: "event", event: { type: "status", status: "thinking" } },

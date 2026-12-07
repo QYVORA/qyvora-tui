@@ -193,6 +193,68 @@ describe("ChatView ctrl+c", () => {
   })
 })
 
+describe("ChatView escape", () => {
+  test("clears a draft, then cancels a running turn without quitting", async () => {
+    const commands: TuiCommand[] = []
+    const setup = await createTestRenderer({ width: 90, height: 30, exitOnCtrlC: false })
+    const view = new ChatView(setup.renderer, {
+      title: "QYVORA",
+      version: "test",
+      onCommand: (command) => commands.push(command),
+    })
+    await setup.mockInput.typeText("draft message")
+    setup.mockInput.pressEscape()
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    await setup.flush()
+    expect(commands).toEqual([])
+    expect(setup.captureCharFrame()).not.toContain("draft message")
+
+    await setup.mockInput.typeText("scan example.com")
+    setup.mockInput.pressEnter()
+    await setup.flush()
+    setup.mockInput.pressEscape()
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    await setup.flush()
+
+    expect(commands).toEqual([{ type: "submit", text: "scan example.com" }, { type: "cancel" }])
+    expect(setup.captureCharFrame()).toContain("working")
+
+    view.destroy()
+    await setup.dispose()
+  })
+})
+
+describe("ChatView provider metadata", () => {
+  test("shows the active provider and model in the meta line", async () => {
+    const setup = await createTestRenderer({ width: 90, height: 28 })
+    const view = new ChatView(setup.renderer, {
+      title: "QYVORA",
+      version: "test",
+      onCommand: () => {},
+    })
+    view.applyMessage({
+      type: "session",
+      title: "QYVORA / AGENT",
+      version: "test",
+      sessionId: "ai-1",
+      runner: "qyvora-ai-agent",
+      provider: "gemini",
+      model: "gemini-3.5-flash-lite",
+    })
+    await setup.flush()
+
+    const frame = setup.captureCharFrame()
+    expect(frame).toContain("gemini/gemini-3.5-flash-lite")
+
+    view.applyMessage({ type: "clear" })
+    await setup.flush()
+    expect(setup.captureCharFrame()).toContain("gemini/gemini-3.5-flash-lite")
+
+    view.destroy()
+    await setup.dispose()
+  })
+})
+
 describe("ChatView transcript scrolling", () => {
   test("keeps a manual scroll position when new output arrives", async () => {
     const setup = await createTestRenderer({ width: 80, height: 20 })
@@ -265,6 +327,34 @@ describe("ChatView slash enter behavior", () => {
     await setup.flush()
 
     expect(commands).toEqual([{ type: "submit", text: "/session" }])
+
+    view.destroy()
+    await setup.dispose()
+  })
+})
+
+describe("ChatView selection copy", () => {
+  test("copies selected transcript text when the mouse is released", async () => {
+    const setup = await createTestRenderer({ width: 80, height: 24 })
+    const view = new ChatView(setup.renderer, {
+      title: "QYVORA",
+      version: "test",
+      onCommand: () => {},
+    })
+    let copied = ""
+    setup.renderer.copyToClipboardOSC52 = (text: string) => {
+      copied = text
+      return true
+    }
+    view.applyMessage({ type: "event", event: { type: "message", role: "assistant", text: "copy this text" } })
+    await setup.flush()
+
+    const line = setup.renderer.root.findDescendantById("qyvora-chat-line-2")
+    expect(line).toBeDefined()
+    await setup.mockMouse.drag(line!.x + 1, line!.y, line!.x + 8, line!.y)
+    await setup.flush()
+
+    expect(copied).toContain("co")
 
     view.destroy()
     await setup.dispose()

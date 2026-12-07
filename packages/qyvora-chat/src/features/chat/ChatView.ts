@@ -1,10 +1,13 @@
 import {
   BoxRenderable,
+  CliRenderEvents,
   ScrollBoxRenderable,
+  createHostClipboard,
   TextareaRenderable,
   TextRenderable,
   type CliRenderer,
   type KeyEvent,
+  type Selection,
 } from "@opentui/core"
 import { type HostMessage, type TuiCommand } from "../../core/protocol.js"
 import { lineColor, theme } from "../../core/theme.js"
@@ -215,16 +218,18 @@ export class ChatView {
     renderer.root.add(this.root)
 
     renderer.keyInput.on("keypress", this.handleKey)
+    renderer.on(CliRenderEvents.SELECTION, this.handleSelection)
     this.renderState()
   }
 
   private renderState(): void {
     const session = this.state.session
+    const selection = session?.provider ? `  ${session.provider}/${session.model ?? "default"}` : ""
     this.meta.content = session
-      ? `session=${session.sessionId}  runner=${session.runner}  version=${session.version}`
+      ? `session=${session.sessionId}${selection}  runner=${session.runner}`
       : "session=pending"
     this.status.content = this.state.busy
-      ? "working — ctrl+c: cancel  esc: quit"
+      ? "working — ctrl+c or esc: cancel"
       : this.state.done
         ? "turn complete — type /help for commands  esc: quit"
         : "ready — enter: send  /help: commands  esc: quit"
@@ -314,6 +319,22 @@ export class ChatView {
     return this.state
   }
 
+  private readonly handleSelection = (selection: Selection): void => {
+    if (this.destroyed) return
+    const text = selection.getSelectedText()
+    if (!text.trim()) return
+    if (this.renderer.copyToClipboardOSC52(text)) return
+    try {
+      const host = createHostClipboard()
+      void host
+        .writeText(text)
+        .finally(() => {
+          void host.dispose()
+        })
+        .catch(() => {})
+    } catch {}
+  }
+
   private readonly handleResize = (width: number, _height: number): void => {
     if (this.destroyed) return
     this.input.width = Math.max(1, width - 4)
@@ -326,6 +347,19 @@ export class ChatView {
   }
 
   private readonly handleKey = (key: KeyEvent): void => {
+    if (key.name === "escape") {
+      key.preventDefault()
+      if (this.input.plainText.length > 0) {
+        this.input.clear()
+        return
+      }
+      if (this.state.busy) {
+        this.onCommand({ type: "cancel" })
+        return
+      }
+      this.quit()
+      return
+    }
     if (key.defaultPrevented) return
     if (key.ctrl && key.name === "c") {
       key.preventDefault()
@@ -371,11 +405,6 @@ export class ChatView {
       }
       return
     }
-    if (key.name === "escape") {
-      key.preventDefault()
-      if (this.state.busy) this.onCommand({ type: "cancel" })
-      this.quit()
-    }
   }
 
   private quit(): void {
@@ -388,6 +417,7 @@ export class ChatView {
     if (this.destroyed) return
     this.destroyed = true
     this.renderer.keyInput.off("keypress", this.handleKey)
+    this.renderer.off(CliRenderEvents.SELECTION, this.handleSelection)
     this.renderer.off("resize", this.handleResize)
     this.root.destroyRecursively()
   }

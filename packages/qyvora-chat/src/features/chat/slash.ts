@@ -6,9 +6,11 @@ export interface SlashCommand {
 export const SLASH_COMMANDS: readonly SlashCommand[] = [
   { name: "/setup", description: "change provider, API key, or model" },
   { name: "/auth", description: "connect or update provider credentials" },
-  { name: "/provider", description: "show the active provider and auth source" },
-  { name: "/model", description: "show the active model" },
+  { name: "/provider", description: "show or switch providers" },
+  { name: "/models", description: "list models for a provider" },
+  { name: "/model", description: "show or change the active model" },
   { name: "/session", description: "show the active session" },
+  { name: "/clear", description: "clear the transcript" },
   { name: "/logout", description: "remove saved credentials, then offer reconnect" },
   { name: "/assess", description: "plan an assessment" },
   { name: "/help", description: "show commands" },

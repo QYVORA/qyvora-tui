@@ -61,4 +61,22 @@ describe("applyHostMessage", () => {
     const done = applyHostMessage(initialChatState(), { type: "done", ok: false, error: "failed" })
     expect(done.lines.at(-1)).toMatchObject({ kind: "error", text: "error: failed" })
   })
+
+  test("clears lines but keeps session metadata", () => {
+    const withSession = applyHostMessage(initialChatState(), {
+      type: "session",
+      title: "QYVORA / AGENT",
+      version: "0.3.0",
+      sessionId: "ai-1",
+      runner: "qyvora-ai-agent",
+      provider: "gemini",
+      model: "gemini-3.5-flash-lite",
+    })
+    const withOutput = addSubmittedPrompt(withSession, "hello")
+    const cleared = applyHostMessage(withOutput, { type: "clear" })
+    expect(cleared.session?.provider).toBe("gemini")
+    expect(cleared.lines).toHaveLength(1)
+    expect(cleared.lines[0]?.kind).toBe("status")
+    expect(cleared.busy).toBe(withOutput.busy)
+  })
 })
