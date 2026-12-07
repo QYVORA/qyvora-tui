@@ -8,7 +8,9 @@ describe("slashSuggestions", () => {
 
   test("filters by the command prefix", () => {
     expect(slashSuggestions("/lo").map((command) => command.name)).toEqual(["/logout"])
-    expect(slashSuggestions("/s").map((command) => command.name)).toEqual(["/session"])
+    expect(slashSuggestions("/s").map((command) => command.name)).toEqual(["/setup", "/session"])
+    expect(slashSuggestions("/se").map((command) => command.name)).toEqual(["/setup", "/session"])
+    expect(slashSuggestions("/p").map((command) => command.name)).toEqual(["/provider"])
   })
 
   test("ignores ordinary messages and arguments", () => {

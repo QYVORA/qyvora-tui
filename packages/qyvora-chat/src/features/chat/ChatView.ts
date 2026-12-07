@@ -1,8 +1,7 @@
 import {
   BoxRenderable,
-  InputRenderable,
-  InputRenderableEvents,
   ScrollBoxRenderable,
+  TextareaRenderable,
   TextRenderable,
   type CliRenderer,
   type KeyEvent,
@@ -10,7 +9,18 @@ import {
 import { type HostMessage, type TuiCommand } from "../../core/protocol.js"
 import { lineColor, theme } from "../../core/theme.js"
 import { SLASH_COMMANDS, slashSuggestions } from "./slash.js"
-import { addSubmittedPrompt, applyHostMessage, initialChatState, type ChatState } from "./state.js"
+import { addSubmittedPrompt, appendLine, applyHostMessage, initialChatState, type ChatState } from "./state.js"
+
+const INPUT_MAX_HEIGHT = 8
+
+class PromptTextarea extends TextareaRenderable {
+  onLayoutResizeCallback?: (height: number) => void
+
+  protected override onLayoutResize(width: number, height: number): void {
+    super.onLayoutResize(width, height)
+    this.onLayoutResizeCallback?.(height)
+  }
+}
 
 export interface ChatViewOptions {
   title: string
@@ -36,7 +46,8 @@ export class ChatView {
   private readonly slashPanel: BoxRenderable
   private readonly slashRows: SlashRow[] = []
   private readonly meta: TextRenderable
-  private readonly input: InputRenderable
+  private readonly input: PromptTextarea
+  private readonly prompt: BoxRenderable
   private readonly lineNodes: TextRenderable[] = []
   private state: ChatState = initialChatState()
   private slashIndex = 0
@@ -155,7 +166,7 @@ export class ChatView {
     const prompt = new BoxRenderable(renderer, {
       id: "qyvora-chat-prompt",
       width: "100%",
-      height: 3,
+      minHeight: 3,
       border: true,
       borderColor: this.noColor ? undefined : theme.accent,
       backgroundColor: this.noColor ? undefined : theme.surface,
@@ -165,21 +176,35 @@ export class ChatView {
       paddingRight: 1,
     })
 
-    this.input = new InputRenderable(renderer, {
+    this.input = new PromptTextarea(renderer, {
       id: "qyvora-chat-input",
-      width: "100%",
-      maxLength: 4096,
+      width: Math.max(1, renderer.width - 4),
+      minHeight: 1,
+      maxHeight: INPUT_MAX_HEIGHT,
+      wrapMode: "word",
+      initialValue: "",
       placeholder: "Ask, give a goal, or type /help",
       placeholderColor: this.noColor ? undefined : theme.textMuted,
       textColor: this.noColor ? undefined : theme.textPrimary,
       backgroundColor: this.noColor ? undefined : theme.surface,
       focusedBackgroundColor: this.noColor ? undefined : theme.surface,
+      focusedTextColor: this.noColor ? undefined : theme.textPrimary,
       cursorColor: this.noColor ? undefined : theme.accent,
+      keyBindings: [
+        { name: "return", action: "submit" },
+        { name: "kpenter", action: "submit" },
+        { name: "linefeed", action: "submit" },
+        { name: "return", shift: true, action: "newline" },
+        { name: "kpenter", shift: true, action: "newline" },
+      ],
+      onSubmit: () => this.submit(this.input.plainText),
+      onContentChange: () => this.renderSlashMenu(),
     })
+    this.prompt = prompt
     this.input.focus()
-    this.input.on(InputRenderableEvents.ENTER, (value: string) => this.submit(value))
-    this.input.on(InputRenderableEvents.INPUT, () => this.renderSlashMenu())
+    this.input.onLayoutResizeCallback = (height) => this.syncPromptHeight(height)
     prompt.add(this.input)
+    renderer.on("resize", this.handleResize)
 
     this.root.add(header)
     this.root.add(this.meta)
@@ -221,7 +246,7 @@ export class ChatView {
   }
 
   private renderSlashMenu(): void {
-    const suggestions = slashSuggestions(this.input.value)
+    const suggestions = slashSuggestions(this.input.plainText)
     const signature = suggestions.map((command) => command.name).join("|")
     if (signature !== this.slashSignature) {
       this.slashSignature = signature
@@ -259,17 +284,22 @@ export class ChatView {
   }
 
   private completeSlashCommand(): void {
-    const suggestion = slashSuggestions(this.input.value)[this.slashIndex]
+    const suggestion = slashSuggestions(this.input.plainText)[this.slashIndex]
     if (!suggestion) return
-    this.input.value = suggestion.name
+    this.input.setText(suggestion.name)
+    this.input.cursorOffset = this.input.plainText.length
     this.renderSlashMenu()
   }
 
   private submit(value: string): void {
     const text = value.trim()
-    if (!text || this.state.busy || this.destroyed) return
-    this.state = addSubmittedPrompt(this.state, text)
-    this.input.value = ""
+    if (!text || this.destroyed) return
+    const command = text.startsWith("/")
+    if (this.state.busy && !command) return
+    this.state = command
+      ? appendLine({ ...this.state, done: false }, "user", text)
+      : addSubmittedPrompt(this.state, text)
+    this.input.clear()
     this.onCommand({ type: "submit", text })
     this.renderState()
     this.input.focus()
@@ -285,6 +315,17 @@ export class ChatView {
     return this.state
   }
 
+  private readonly handleResize = (width: number, _height: number): void => {
+    if (this.destroyed) return
+    this.input.width = Math.max(1, width - 4)
+    this.syncPromptHeight(this.input.height)
+  }
+
+  private syncPromptHeight(height: number): void {
+    if (this.destroyed) return
+    this.prompt.height = Math.min(INPUT_MAX_HEIGHT, Math.max(1, height)) + 2
+  }
+
   private readonly handleKey = (key: KeyEvent): void => {
     if (key.defaultPrevented) return
     if (key.ctrl && key.name === "c") {
@@ -293,8 +334,13 @@ export class ChatView {
       else this.quit()
       return
     }
+    if ((key.name === "enter" || key.name === "return") && key.shift) {
+      key.preventDefault()
+      this.input.insertText("\n")
+      return
+    }
     if (this.slashPanel.visible && (key.name === "up" || key.name === "down")) {
-      const count = slashSuggestions(this.input.value).length
+      const count = slashSuggestions(this.input.plainText).length
       if (count > 0) {
         key.preventDefault()
         this.slashIndex = (this.slashIndex + (key.name === "down" ? 1 : count - 1)) % count
@@ -303,11 +349,11 @@ export class ChatView {
       return
     }
     if (this.slashPanel.visible && key.name === "enter") {
-      const suggestions = slashSuggestions(this.input.value)
+      const suggestions = slashSuggestions(this.input.plainText)
       const selected = suggestions[this.slashIndex]
       if (selected) {
         key.preventDefault()
-        const text = this.input.value.trim()
+        const text = this.input.plainText.trim()
         const token = text.split(/\s+/, 1)[0]?.toLowerCase()
         if (token === selected.name) this.submit(text)
         else this.completeSlashCommand()
@@ -315,7 +361,7 @@ export class ChatView {
       }
     }
     if (key.name === "tab") {
-      const suggestion = slashSuggestions(this.input.value)[this.slashIndex]
+      const suggestion = slashSuggestions(this.input.plainText)[this.slashIndex]
       if (suggestion) {
         key.preventDefault()
         this.completeSlashCommand()
@@ -339,6 +385,7 @@ export class ChatView {
     if (this.destroyed) return
     this.destroyed = true
     this.renderer.keyInput.off("keypress", this.handleKey)
+    this.renderer.off("resize", this.handleResize)
     this.root.destroyRecursively()
   }
 }

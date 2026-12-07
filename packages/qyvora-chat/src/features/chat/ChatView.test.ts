@@ -15,14 +15,13 @@ describe("ChatView slash menu", () => {
     await setup.flush()
     const frame = setup.captureCharFrame()
     const lines = frame.split("\n")
-    const authLine = lines.findIndex((line) => line.includes("/auth"))
-    const logoutLine = lines.findIndex((line) => line.includes("/logout"))
-    const sessionLine = lines.findIndex((line) => line.includes("/session"))
+    const commandLines = ["/setup", "/auth", "/provider", "/model", "/session", "/logout"].map((name) =>
+      lines.findIndex((line) => line.includes(name)),
+    )
 
     expect(frame).toContain("commands")
-    expect(authLine).toBeGreaterThan(-1)
-    expect(logoutLine).toBeGreaterThan(authLine)
-    expect(sessionLine).toBeGreaterThan(logoutLine)
+    for (const line of commandLines) expect(line).toBeGreaterThan(-1)
+    expect(commandLines).toEqual([...commandLines].sort((left, right) => left - right))
 
     view.destroy()
     await setup.dispose()
@@ -43,7 +42,125 @@ describe("ChatView slash commands", () => {
     setup.mockInput.pressEnter()
     await setup.flush()
 
-    expect(commands).toEqual([{ type: "submit", text: "/auth" }])
+    expect(commands).toEqual([{ type: "submit", text: "/setup" }])
+
+    view.destroy()
+    await setup.dispose()
+  })
+
+  test("slash commands do not leave the view stuck in the working state", async () => {
+    const commands: TuiCommand[] = []
+    const setup = await createTestRenderer({ width: 90, height: 28 })
+    const view = new ChatView(setup.renderer, {
+      title: "QYVORA",
+      version: "test",
+      onCommand: (command) => commands.push(command),
+    })
+    await setup.mockInput.typeText("/setup")
+    setup.mockInput.pressEnter()
+    await setup.flush()
+
+    expect(commands).toEqual([{ type: "submit", text: "/setup" }])
+    expect(setup.captureCharFrame()).not.toContain("working")
+
+    view.destroy()
+    await setup.dispose()
+  })
+
+  test("slash commands are sent while a turn is running", async () => {
+    const commands: TuiCommand[] = []
+    const setup = await createTestRenderer({ width: 90, height: 28 })
+    const view = new ChatView(setup.renderer, {
+      title: "QYVORA",
+      version: "test",
+      onCommand: (command) => commands.push(command),
+    })
+    await setup.mockInput.typeText("scan example.com")
+    setup.mockInput.pressEnter()
+    await setup.flush()
+    await setup.mockInput.typeText("/help")
+    setup.mockInput.pressEnter()
+    await setup.flush()
+
+    expect(commands).toEqual([
+      { type: "submit", text: "scan example.com" },
+      { type: "submit", text: "/help" },
+    ])
+
+    view.destroy()
+    await setup.dispose()
+  })
+})
+
+describe("ChatView prompt wrapping", () => {
+  const longText =
+    "This is a long input line that should wrap across several visual rows in the message field without being clipped at the right edge"
+
+  test("wraps long input and grows the message box", async () => {
+    const setup = await createTestRenderer({ width: 60, height: 30 })
+    const view = new ChatView(setup.renderer, {
+      title: "QYVORA",
+      version: "test",
+      onCommand: () => {},
+    })
+    const prompt = setup.renderer.root.findDescendantById("qyvora-chat-prompt")!
+    await setup.mockInput.typeText(longText)
+    await setup.flush()
+
+    const lines = setup.captureCharFrame().split("\n")
+    const firstLine = lines.findIndex((line) => line.includes("This is a long input line"))
+    const lastLine = lines.findIndex((line) => line.includes("clipped at the right edge"))
+
+    expect(prompt.height).toBeGreaterThan(3)
+    expect(firstLine).toBeGreaterThan(-1)
+    expect(lastLine).toBeGreaterThan(firstLine)
+    expect(lines.some((line) => line.includes("clipped at the right edge") && line.includes("└"))).toBe(false)
+
+    view.destroy()
+    await setup.dispose()
+  })
+
+  test("rewraps input when the terminal is resized", async () => {
+    const setup = await createTestRenderer({ width: 60, height: 30 })
+    const view = new ChatView(setup.renderer, {
+      title: "QYVORA",
+      version: "test",
+      onCommand: () => {},
+    })
+    const prompt = setup.renderer.root.findDescendantById("qyvora-chat-prompt")!
+    await setup.mockInput.typeText(longText)
+    await setup.flush()
+    const initialHeight = prompt.height
+
+    setup.renderer.resize(40, 30)
+    await setup.flush()
+    await setup.flush()
+    const frame = setup.captureCharFrame()
+    const lines = frame.split("\n")
+
+    expect(prompt.height).toBeGreaterThan(initialHeight)
+    expect(lines.some((line) => line.includes("This is a long input line"))).toBe(true)
+    expect(lines.some((line) => line.includes("clipped at the right edge"))).toBe(true)
+
+    view.destroy()
+    await setup.dispose()
+  })
+
+  test("shift+enter inserts a newline and enter submits it", async () => {
+    const commands: TuiCommand[] = []
+    const setup = await createTestRenderer({ width: 90, height: 30, kittyKeyboard: true })
+    const view = new ChatView(setup.renderer, {
+      title: "QYVORA",
+      version: "test",
+      onCommand: (command) => commands.push(command),
+    })
+    await setup.mockInput.typeText("first line")
+    setup.mockInput.pressEnter({ shift: true })
+    await setup.mockInput.typeText("second line")
+    setup.mockInput.pressEnter()
+    await setup.flush()
+
+    expect(commands).toEqual([{ type: "submit", text: "first line\nsecond line" }])
 
     view.destroy()
     await setup.dispose()
