@@ -166,3 +166,69 @@ describe("ChatView prompt wrapping", () => {
     await setup.dispose()
   })
 })
+
+describe("ChatView ctrl+c", () => {
+  test("clears a draft before quitting", async () => {
+    const commands: TuiCommand[] = []
+    const setup = await createTestRenderer({ width: 90, height: 30, exitOnCtrlC: false })
+    const view = new ChatView(setup.renderer, {
+      title: "QYVORA",
+      version: "test",
+      onCommand: (command) => commands.push(command),
+    })
+    await setup.mockInput.typeText("draft message")
+    setup.mockInput.pressCtrlC()
+    await setup.flush()
+
+    expect(commands).toEqual([])
+    expect(setup.captureCharFrame()).not.toContain("draft message")
+
+    setup.mockInput.pressCtrlC()
+    await setup.flush()
+    expect(commands).toEqual([{ type: "quit" }])
+
+    view.destroy()
+    await setup.dispose()
+  })
+})
+
+describe("ChatView slash enter behavior", () => {
+  test("enter executes a partially typed highlighted command", async () => {
+    const commands: TuiCommand[] = []
+    const setup = await createTestRenderer({ width: 90, height: 28 })
+    const view = new ChatView(setup.renderer, {
+      title: "QYVORA",
+      version: "test",
+      onCommand: (command) => commands.push(command),
+    })
+    await setup.mockInput.typeText("/l")
+    await setup.flush()
+    setup.mockInput.pressEnter()
+    await setup.flush()
+
+    expect(commands).toEqual([{ type: "submit", text: "/logout" }])
+
+    view.destroy()
+    await setup.dispose()
+  })
+
+  test("enter executes the command highlighted by arrow keys", async () => {
+    const commands: TuiCommand[] = []
+    const setup = await createTestRenderer({ width: 90, height: 28 })
+    const view = new ChatView(setup.renderer, {
+      title: "QYVORA",
+      version: "test",
+      onCommand: (command) => commands.push(command),
+    })
+    await setup.mockInput.typeText("/s")
+    setup.mockInput.pressArrow("down")
+    await setup.flush()
+    setup.mockInput.pressEnter()
+    await setup.flush()
+
+    expect(commands).toEqual([{ type: "submit", text: "/session" }])
+
+    view.destroy()
+    await setup.dispose()
+  })
+})

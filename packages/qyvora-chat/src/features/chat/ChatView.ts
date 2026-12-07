@@ -330,6 +330,10 @@ export class ChatView {
     if (key.defaultPrevented) return
     if (key.ctrl && key.name === "c") {
       key.preventDefault()
+      if (this.input.plainText.length > 0) {
+        this.input.clear()
+        return
+      }
       if (this.state.busy) this.onCommand({ type: "cancel" })
       else this.quit()
       return
@@ -348,15 +352,15 @@ export class ChatView {
       }
       return
     }
-    if (this.slashPanel.visible && key.name === "enter") {
+    if (this.slashPanel.visible && (key.name === "enter" || key.name === "return")) {
       const suggestions = slashSuggestions(this.input.plainText)
       const selected = suggestions[this.slashIndex]
       if (selected) {
         key.preventDefault()
         const text = this.input.plainText.trim()
-        const token = text.split(/\s+/, 1)[0]?.toLowerCase()
+        const token = text.split(/\s+/, 1)[0]?.toLowerCase() ?? ""
         if (token === selected.name) this.submit(text)
-        else this.completeSlashCommand()
+        else this.submit(`${selected.name}${text.slice(token.length)}`)
         return
       }
     }
