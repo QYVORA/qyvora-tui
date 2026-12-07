@@ -11,7 +11,7 @@ The Go binary embeds the compiled `qyvora-ai-tui` executable and launches it wit
 
 The Go process keeps assessment policy, approvals, persistence, and tool execution. The TUI only renders messages and reports user input. `--no-color` is forwarded as `NO_COLOR`/`QYVORA_TUI_NO_COLOR` and suppresses the app's custom QYVORA colours.
 
-The Go build stages the compiled executable at `platform/qyvora-ai/internal/tuiasset/assets/<goos>_<goarch>/qyvora-ai-tui`; `scripts/build-embedded.sh` builds it from `QYVORA_TUI_ROOT`. The published corrected beta is `https://github.com/QYVORA/qyvora-ai-releases/releases/tag/v0.3.0-beta.2`.
+The Go build stages the compiled executable at `platform/qyvora-ai/internal/tuiasset/assets/<goos>_<goarch>/qyvora-ai-tui`; `scripts/build-embedded.sh` builds it from `QYVORA_TUI_ROOT`. The latest published release is `https://github.com/QYVORA/qyvora-ai-releases/releases/tag/v0.3.1`.
 
 ## Build and verification
 
