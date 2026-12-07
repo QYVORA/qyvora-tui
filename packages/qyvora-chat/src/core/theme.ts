@@ -10,6 +10,9 @@ export const theme = {
   danger: "#F87171",
   border: "#1B2A22",
   surface: "#07110B",
+  panel: "#0B1E14",
+  panelSelected: "#123B2A",
+  panelText: "#D7E3DC",
 } as const
 
 export function roleColor(role: ChatRole | undefined): string {

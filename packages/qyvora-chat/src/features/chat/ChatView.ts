@@ -9,7 +9,7 @@ import {
 } from "@opentui/core"
 import { type HostMessage, type TuiCommand } from "../../core/protocol.js"
 import { lineColor, theme } from "../../core/theme.js"
-import { slashSuggestionLine, slashSuggestions } from "./slash.js"
+import { SLASH_COMMANDS, slashSuggestions } from "./slash.js"
 import { addSubmittedPrompt, applyHostMessage, initialChatState, type ChatState } from "./state.js"
 
 export interface ChatViewOptions {
@@ -19,6 +19,13 @@ export interface ChatViewOptions {
   onCommand: (command: TuiCommand) => void
 }
 
+interface SlashRow {
+  box: BoxRenderable
+  marker: TextRenderable
+  name: TextRenderable
+  description: TextRenderable
+}
+
 export class ChatView {
   private readonly renderer: CliRenderer
   private readonly noColor: boolean
@@ -26,11 +33,14 @@ export class ChatView {
   private readonly root: BoxRenderable
   private readonly transcript: ScrollBoxRenderable
   private readonly status: TextRenderable
-  private readonly slashHelp: TextRenderable
+  private readonly slashPanel: BoxRenderable
+  private readonly slashRows: SlashRow[] = []
   private readonly meta: TextRenderable
   private readonly input: InputRenderable
   private readonly lineNodes: TextRenderable[] = []
   private state: ChatState = initialChatState()
+  private slashIndex = 0
+  private slashSignature = ""
   private destroyed = false
 
   constructor(renderer: CliRenderer, options: ChatViewOptions) {
@@ -90,14 +100,57 @@ export class ChatView {
       fg: this.noColor ? undefined : theme.textMuted,
     })
 
-    this.slashHelp = new TextRenderable(renderer, {
-      id: "qyvora-chat-slash-help",
-      content: "",
-      height: 2,
+    this.slashPanel = new BoxRenderable(renderer, {
+      id: "qyvora-chat-slash-panel",
       width: "100%",
-      wrapMode: "word",
-      fg: this.noColor ? undefined : theme.textMuted,
+      height: 0,
+      visible: false,
+      flexShrink: 0,
+      border: true,
+      borderColor: this.noColor ? undefined : theme.border,
+      backgroundColor: this.noColor ? undefined : theme.panel,
+      title: " commands ",
+      titleColor: this.noColor ? undefined : theme.accent,
+      paddingLeft: 0,
+      paddingRight: 0,
     })
+    for (const command of SLASH_COMMANDS) {
+      const row = new BoxRenderable(renderer, {
+        id: `qyvora-chat-slash-${command.name.slice(1)}`,
+        width: "100%",
+        height: 1,
+        flexDirection: "row",
+        alignItems: "center",
+        paddingLeft: 1,
+        paddingRight: 1,
+      })
+      const marker = new TextRenderable(renderer, {
+        id: `qyvora-chat-slash-${command.name.slice(1)}-marker`,
+        content: "  ",
+        width: 2,
+        height: 1,
+        fg: this.noColor ? undefined : theme.textMuted,
+      })
+      const name = new TextRenderable(renderer, {
+        id: `qyvora-chat-slash-${command.name.slice(1)}-name`,
+        content: "",
+        width: 12,
+        height: 1,
+        fg: this.noColor ? undefined : theme.textSecondary,
+      })
+      const description = new TextRenderable(renderer, {
+        id: `qyvora-chat-slash-${command.name.slice(1)}-description`,
+        content: "",
+        height: 1,
+        flexGrow: 1,
+        fg: this.noColor ? undefined : theme.textMuted,
+      })
+      row.add(marker)
+      row.add(name)
+      row.add(description)
+      this.slashPanel.add(row)
+      this.slashRows.push({ box: row, marker, name, description })
+    }
 
     const prompt = new BoxRenderable(renderer, {
       id: "qyvora-chat-prompt",
@@ -125,14 +178,14 @@ export class ChatView {
     })
     this.input.focus()
     this.input.on(InputRenderableEvents.ENTER, (value: string) => this.submit(value))
-    this.input.on(InputRenderableEvents.INPUT, () => this.renderSlashHelp())
+    this.input.on(InputRenderableEvents.INPUT, () => this.renderSlashMenu())
     prompt.add(this.input)
 
     this.root.add(header)
     this.root.add(this.meta)
     this.root.add(this.transcript)
     this.root.add(this.status)
-    this.root.add(this.slashHelp)
+    this.root.add(this.slashPanel)
     this.root.add(prompt)
     renderer.root.add(this.root)
 
@@ -150,7 +203,7 @@ export class ChatView {
       : this.state.done
         ? "turn complete — type /help for commands  esc: quit"
         : "ready — enter: send  /help: commands  esc: quit"
-    this.renderSlashHelp()
+    this.renderSlashMenu()
 
     while (this.lineNodes.length < this.state.lines.length) {
       const line = this.state.lines[this.lineNodes.length]!
@@ -167,9 +220,49 @@ export class ChatView {
     this.transcript.scrollTo(this.transcript.scrollHeight)
   }
 
-  private renderSlashHelp(): void {
+  private renderSlashMenu(): void {
     const suggestions = slashSuggestions(this.input.value)
-    this.slashHelp.content = suggestions.length > 0 ? slashSuggestionLine(suggestions) : ""
+    const signature = suggestions.map((command) => command.name).join("|")
+    if (signature !== this.slashSignature) {
+      this.slashSignature = signature
+      this.slashIndex = 0
+    }
+    if (suggestions.length === 0) {
+      this.slashPanel.visible = false
+      this.slashPanel.height = 0
+      return
+    }
+    if (this.slashIndex >= suggestions.length) {
+      this.slashIndex = 0
+    }
+    this.slashPanel.visible = true
+    this.slashPanel.height = suggestions.length + 2
+    this.slashPanel.title = ` commands  ${this.slashIndex + 1}/${suggestions.length}  up/down  tab complete `
+
+    for (let index = 0; index < this.slashRows.length; index++) {
+      const row = this.slashRows[index]!
+      const command = suggestions[index]
+      if (!command) {
+        row.box.visible = false
+        continue
+      }
+      const selected = index === this.slashIndex
+      row.box.visible = true
+      row.box.backgroundColor = selected && !this.noColor ? theme.panelSelected : undefined
+      row.marker.content = selected ? "> " : "  "
+      row.marker.fg = this.noColor ? undefined : selected ? theme.accent : theme.textMuted
+      row.name.content = command.name
+      row.name.fg = this.noColor ? undefined : selected ? theme.accent : theme.textSecondary
+      row.description.content = command.description
+      row.description.fg = this.noColor ? undefined : selected ? theme.panelText : theme.textMuted
+    }
+  }
+
+  private completeSlashCommand(): void {
+    const suggestion = slashSuggestions(this.input.value)[this.slashIndex]
+    if (!suggestion) return
+    this.input.value = suggestion.name
+    this.renderSlashMenu()
   }
 
   private submit(value: string): void {
@@ -200,12 +293,32 @@ export class ChatView {
       else this.quit()
       return
     }
+    if (this.slashPanel.visible && (key.name === "up" || key.name === "down")) {
+      const count = slashSuggestions(this.input.value).length
+      if (count > 0) {
+        key.preventDefault()
+        this.slashIndex = (this.slashIndex + (key.name === "down" ? 1 : count - 1)) % count
+        this.renderSlashMenu()
+      }
+      return
+    }
+    if (this.slashPanel.visible && key.name === "enter") {
+      const suggestions = slashSuggestions(this.input.value)
+      const selected = suggestions[this.slashIndex]
+      if (selected) {
+        key.preventDefault()
+        const text = this.input.value.trim()
+        const token = text.split(/\s+/, 1)[0]?.toLowerCase()
+        if (token === selected.name) this.submit(text)
+        else this.completeSlashCommand()
+        return
+      }
+    }
     if (key.name === "tab") {
-      const suggestion = slashSuggestions(this.input.value)[0]
+      const suggestion = slashSuggestions(this.input.value)[this.slashIndex]
       if (suggestion) {
         key.preventDefault()
-        this.input.value = suggestion.name
-        this.renderSlashHelp()
+        this.completeSlashCommand()
       }
       return
     }
