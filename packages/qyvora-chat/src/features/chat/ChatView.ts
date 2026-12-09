@@ -53,7 +53,6 @@ const SIDEBAR_WIDTH = 30
 const SIDEBAR_MIN_COLS = 100
 const PROMPT_SIDE_MARGIN = 6
 const PROMPT_START_MAX_WIDTH = 64
-const PROMPT_CHAT_MAX_WIDTH = 100
 const PROMPT_HORIZONTAL_PADDING = 3
 const PROMPT_CHROME_WIDTH = 1 + PROMPT_HORIZONTAL_PADDING * 2
 const PULSE_FRAMES = [
@@ -1058,8 +1057,8 @@ export class ChatView {
 
   private applyPromptLayout(): void {
     if (this.destroyed) return
-    const maxWidth = this.state.started ? PROMPT_CHAT_MAX_WIDTH : PROMPT_START_MAX_WIDTH
-    const width = Math.max(1, Math.min(maxWidth, this.renderer.width - PROMPT_SIDE_MARGIN))
+    const available = this.renderer.width - PROMPT_SIDE_MARGIN
+    const width = this.state.started ? Math.max(1, available) : Math.max(1, Math.min(PROMPT_START_MAX_WIDTH, available))
     if (this.prompt.width !== width) this.prompt.width = width
     const inputWidth = Math.max(1, width - PROMPT_CHROME_WIDTH)
     if (this.input.width !== inputWidth) this.input.width = inputWidth

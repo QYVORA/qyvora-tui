@@ -125,7 +125,7 @@ describe("ChatView prompt layout", () => {
     await setup.dispose()
   })
 
-  test("widens the prompt once the conversation starts and tracks resize", async () => {
+  test("stretches the prompt once the conversation starts and tracks resize", async () => {
     const setup = await createTestRenderer({ width: 140, height: 30 })
     const view = new ChatView(setup.renderer, {
       title: "QYVORA",
@@ -138,8 +138,8 @@ describe("ChatView prompt layout", () => {
     await setup.mockInput.typeText("scan example.com")
     setup.mockInput.pressEnter()
     await setup.flush()
-    expect(prompt.width).toBe(100)
-    expect(input.width).toBe(93)
+    expect(prompt.width).toBe(134)
+    expect(input.width).toBe(127)
 
     setup.renderer.resize(80, 30)
     await setup.flush()
