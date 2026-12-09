@@ -129,6 +129,7 @@ export class ChatView {
   private readonly sidebarBody: TextRenderable
   private readonly status: TextRenderable
   private readonly statusRight: TextRenderable
+  private readonly statusRow: BoxRenderable
   private readonly palettePanel: BoxRenderable
   private readonly paletteTitle: TextRenderable
   private readonly paletteRows: SuggestionRow[] = []
@@ -297,7 +298,7 @@ export class ChatView {
     this.body.add(this.transcript)
     this.body.add(this.sidebar)
 
-    const statusRow = new BoxRenderable(renderer, {
+    this.statusRow = new BoxRenderable(renderer, {
       id: "qyvora-chat-status-row",
       width: "100%",
       height: 1,
@@ -319,8 +320,8 @@ export class ChatView {
       wrapMode: "none",
       fg: this.noColor ? undefined : theme.textMuted,
     })
-    statusRow.add(this.status)
-    statusRow.add(this.statusRight)
+    this.statusRow.add(this.status)
+    this.statusRow.add(this.statusRight)
 
     this.suggestionPanel = new BoxRenderable(renderer, {
       id: "qyvora-chat-slash-panel",
@@ -497,14 +498,14 @@ export class ChatView {
     this.root.add(this.bannerTop)
     this.root.add(this.bannerTitle)
     this.root.add(this.bannerHint)
-    this.root.add(this.bannerBottom)
     this.root.add(this.header)
     this.root.add(this.meta)
     this.root.add(this.body)
-    this.root.add(statusRow)
+    this.root.add(this.statusRow)
     this.root.add(this.suggestionPanel)
     this.root.add(this.palettePanel)
     this.root.add(this.prompt)
+    this.root.add(this.bannerBottom)
     renderer.root.add(this.root)
 
     renderer.keyInput.on("keypress", this.handleKey)
@@ -547,6 +548,7 @@ export class ChatView {
     this.header.visible = !show
     this.meta.visible = !show
     this.body.visible = !show
+    this.statusRow.visible = !show
   }
 
   private renderStatus(): void {
