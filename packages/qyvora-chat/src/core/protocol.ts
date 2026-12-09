@@ -1,6 +1,32 @@
 export type ChatRole = "user" | "assistant" | "tool"
 
-export type ChatEventType = "message" | "tool" | "status" | "error"
+export type ChatEventType = "message" | "tool" | "status" | "error" | "usage" | "plan" | "todo"
+
+export interface UsageTotals {
+  prompt: number
+  completion: number
+  total: number
+}
+
+export interface PlanStep {
+  id: string
+  tool?: string
+  module?: string
+  tier?: string
+  status: string
+}
+
+export interface PlanUpdate {
+  target?: string
+  goal?: string
+  steps: PlanStep[]
+}
+
+export interface TodoItem {
+  id: string
+  text: string
+  status: string
+}
 
 export interface WireChatEvent {
   type: ChatEventType
@@ -9,6 +35,10 @@ export interface WireChatEvent {
   tool?: string
   status?: string
   error?: string
+  usage?: { turn: UsageTotals; session: UsageTotals }
+  model?: string
+  plan?: PlanUpdate
+  todos?: TodoItem[]
 }
 
 export interface SessionMessage {
@@ -19,6 +49,8 @@ export interface SessionMessage {
   runner: string
   provider?: string
   model?: string
+  cwd?: string
+  resumable?: boolean
 }
 
 export interface EventMessage {
@@ -96,6 +128,9 @@ export function decodeHostMessage(line: string): HostMessage | undefined {
     if (provider !== undefined) session.provider = provider
     const model = optionalString(raw.model)
     if (model !== undefined) session.model = model
+    const cwd = optionalString(raw.cwd)
+    if (cwd !== undefined) session.cwd = cwd
+    if (typeof raw.resumable === "boolean") session.resumable = raw.resumable
     return session
   }
 
@@ -116,16 +151,87 @@ export function decodeHostMessage(line: string): HostMessage | undefined {
   return undefined
 }
 
+function decodeUsageTotals(value: unknown): UsageTotals | undefined {
+  if (!isRecord(value)) return undefined
+  const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : 0)
+  return {
+    prompt: num(value.prompt_tokens ?? value.prompt),
+    completion: num(value.completion_tokens ?? value.completion),
+    total: num(value.total_tokens ?? value.total),
+  }
+}
+
+function decodeUsage(value: unknown): { turn: UsageTotals; session: UsageTotals } | undefined {
+  if (!isRecord(value)) return undefined
+  const turn = decodeUsageTotals(value.turn)
+  const session = decodeUsageTotals(value.session)
+  if (!turn || !session) return undefined
+  return { turn, session }
+}
+
+function decodePlanStep(value: unknown): PlanStep | undefined {
+  if (!isRecord(value) || typeof value.id !== "string" || typeof value.status !== "string") return undefined
+  const step: PlanStep = { id: value.id, status: value.status }
+  const tool = optionalString(value.tool)
+  if (tool !== undefined) step.tool = tool
+  const module = optionalString(value.module)
+  if (module !== undefined) step.module = module
+  const tier = optionalString(value.tier)
+  if (tier !== undefined) step.tier = tier
+  return step
+}
+
+function decodePlan(value: unknown): PlanUpdate | undefined {
+  if (!isRecord(value) || !Array.isArray(value.steps)) return undefined
+  const steps: PlanStep[] = []
+  for (const raw of value.steps) {
+    const step = decodePlanStep(raw)
+    if (!step) return undefined
+    steps.push(step)
+  }
+  const plan: PlanUpdate = { steps }
+  const target = optionalString(value.target)
+  if (target !== undefined) plan.target = target
+  const goal = optionalString(value.goal)
+  if (goal !== undefined) plan.goal = goal
+  return plan
+}
+
+function decodeTodos(value: unknown): TodoItem[] | undefined {
+  if (!Array.isArray(value)) return undefined
+  const items: TodoItem[] = []
+  for (const raw of value) {
+    if (
+      !isRecord(raw) ||
+      typeof raw.id !== "string" ||
+      typeof raw.text !== "string" ||
+      typeof raw.status !== "string"
+    ) {
+      return undefined
+    }
+    items.push({ id: raw.id, text: raw.text, status: raw.status })
+  }
+  return items
+}
+
 export function decodeChatEvent(value: unknown): WireChatEvent | undefined {
   if (!isRecord(value)) return undefined
   const role = value.role
-  if (value.type !== "message" && value.type !== "tool" && value.type !== "status" && value.type !== "error") {
+  if (
+    value.type !== "message" &&
+    value.type !== "tool" &&
+    value.type !== "status" &&
+    value.type !== "error" &&
+    value.type !== "usage" &&
+    value.type !== "plan" &&
+    value.type !== "todo"
+  ) {
     return undefined
   }
   if (role !== undefined && role !== "user" && role !== "assistant" && role !== "tool") {
     return undefined
   }
-  return {
+  const event: WireChatEvent = {
     type: value.type,
     role,
     text: optionalString(value.text),
@@ -133,6 +239,15 @@ export function decodeChatEvent(value: unknown): WireChatEvent | undefined {
     status: optionalString(value.status),
     error: optionalString(value.error),
   }
+  const usage = decodeUsage(value.usage)
+  if (usage) event.usage = usage
+  const model = optionalString(value.model)
+  if (model !== undefined) event.model = model
+  const plan = decodePlan(value.plan)
+  if (plan) event.plan = plan
+  const todos = decodeTodos(value.todos)
+  if (todos) event.todos = todos
+  return event
 }
 
 export function encodeTuiCommand(command: TuiCommand): string {

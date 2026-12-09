@@ -66,6 +66,56 @@ describe("encodeTuiCommand", () => {
   })
 })
 
+describe("structured chat events", () => {
+  test("decodes session cwd and resume hint", () => {
+    expect(
+      decodeHostMessage(
+        JSON.stringify({
+          type: "session",
+          title: "QYVORA",
+          version: "0.3.2",
+          sessionId: "ai-1",
+          runner: "qyvora-ai",
+          cwd: "/home/user/project",
+          resumable: true,
+        }),
+      ),
+    ).toMatchObject({ cwd: "/home/user/project", resumable: true })
+  })
+
+  test("decodes usage totals", () => {
+    const event = decodeChatEvent({
+      type: "usage",
+      model: "gemini-3.5-flash-lite",
+      usage: {
+        turn: { prompt: 10, completion: 5, total: 15 },
+        session: { prompt: 100, completion: 50, total: 150 },
+      },
+    })
+    expect(event?.usage?.turn.total).toBe(15)
+    expect(event?.usage?.session.total).toBe(150)
+    expect(event?.model).toBe("gemini-3.5-flash-lite")
+  })
+
+  test("decodes plans and todos", () => {
+    const plan = decodeChatEvent({
+      type: "plan",
+      plan: {
+        target: "example.com",
+        goal: "review",
+        steps: [{ id: "s1", tool: "http", module: "web", tier: "passive", status: "pending" }],
+      },
+    })
+    expect(plan?.plan?.steps[0]).toMatchObject({ id: "s1", status: "pending" })
+    const todo = decodeChatEvent({ type: "todo", todos: [{ id: "t1", text: "check headers", status: "done" }] })
+    expect(todo?.todos?.[0]).toMatchObject({ id: "t1", status: "done" })
+  })
+
+  test("drops malformed plan steps", () => {
+    expect(decodeChatEvent({ type: "plan", plan: { steps: [{ id: 1 }] } })?.plan).toBeUndefined()
+  })
+})
+
 describe("LineDecoder", () => {
   test("handles chunk boundaries and CRLF", () => {
     const decoder = new LineDecoder()

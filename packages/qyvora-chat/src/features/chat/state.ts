@@ -1,4 +1,4 @@
-import type { HostMessage, WireChatEvent } from "../../core/protocol.js"
+import type { HostMessage, PlanUpdate, TodoItem, UsageTotals, WireChatEvent } from "../../core/protocol.js"
 
 export type ChatLineKind = "user" | "assistant" | "activity" | "tool" | "status" | "error"
 
@@ -30,6 +30,13 @@ export interface ChatSession {
   runner: string
   provider?: string
   model?: string
+  cwd?: string
+  resumable?: boolean
+}
+
+export interface UsageState {
+  turn: UsageTotals
+  session: UsageTotals
 }
 
 export interface ChatState {
@@ -38,7 +45,15 @@ export interface ChatState {
   busy: boolean
   done: boolean
   ready: boolean
+  started: boolean
   nextId: number
+  plan: PlanUpdate | undefined
+  todos: TodoItem[]
+  usage: UsageState
+}
+
+export function emptyUsage(): UsageTotals {
+  return { prompt: 0, completion: 0, total: 0 }
 }
 
 export function initialChatState(): ChatState {
@@ -54,7 +69,11 @@ export function initialChatState(): ChatState {
     busy: false,
     done: false,
     ready: false,
+    started: false,
     nextId: 2,
+    plan: undefined,
+    todos: [],
+    usage: { turn: emptyUsage(), session: emptyUsage() },
   }
 }
 
@@ -69,7 +88,7 @@ export function appendLine(state: ChatState, kind: ChatLineKind, text: string): 
 }
 
 export function addSubmittedPrompt(state: ChatState, text: string): ChatState {
-  return appendLine({ ...state, busy: true, done: false }, "user", text)
+  return appendLine({ ...state, busy: true, done: false, started: true }, "user", text)
 }
 
 export function eventToLine(event: WireChatEvent): { kind: ChatLineKind; text: string } | undefined {
@@ -230,17 +249,32 @@ export function applyHostMessage(state: ChatState, message: HostMessage): ChatSt
           runner: message.runner,
           provider: message.provider,
           model: message.model,
+          cwd: message.cwd,
+          resumable: message.resumable,
         },
       }
     case "event": {
       const event = message.event
-      if (event.type === "tool") return addToolEvent(state, event)
+      const active = { ...state, started: true }
+      if (event.type === "tool") return addToolEvent(active, event)
+      if (event.type === "usage") {
+        if (!event.usage) return active
+        return { ...active, usage: event.usage }
+      }
+      if (event.type === "plan") {
+        if (!event.plan) return active
+        return { ...active, plan: event.plan }
+      }
+      if (event.type === "todo") {
+        if (!event.todos) return active
+        return { ...active, todos: event.todos }
+      }
       if (event.type === "status") {
         const status = (event.status ?? event.text ?? "").trim()
-        if (!status || status === "thinking" || status === "agent started" || status === "agent stopped") return state
+        if (!status || status === "thinking" || status === "agent started" || status === "agent stopped") return active
       }
       const line = eventToLine(event)
-      return line ? appendLine(state, line.kind, line.text) : state
+      return line ? appendLine(active, line.kind, line.text) : active
     }
     case "done": {
       const settled = settleActivities({ ...state, busy: false, done: true }, message.ok)
@@ -253,6 +287,7 @@ export function applyHostMessage(state: ChatState, message: HostMessage): ChatSt
         session: state.session,
         ready: state.ready,
         busy: state.busy,
+        usage: state.usage,
       }
     }
   }

@@ -33,6 +33,23 @@ import { mentionRange, WorkspaceFiles, type MentionRange } from "./workspace-fil
 
 const INPUT_MAX_HEIGHT = 8
 const SUGGESTION_ROWS = 6
+const SIDEBAR_WIDTH = 30
+const SIDEBAR_MIN_COLS = 100
+const PULSE_FRAMES = [
+  "▁▂▃▄▅",
+  "▂▃▄▅▆",
+  "▃▄▅▆▇",
+  "▄▅▆▇█",
+  "▅▆▇█▇",
+  "▆▇█▇▆",
+  "▇█▇▆▅",
+  "█▇▆▅▄",
+  "▇▆▅▄▃",
+  "▆▅▄▃▂",
+  "▅▄▃▂▁",
+  "▄▃▂▁▁",
+]
+const PALETTE_ROWS = 8
 
 const LEFT_BORDER: BorderCharacters = {
   topLeft: "",
@@ -101,7 +118,20 @@ export class ChatView {
   private readonly onCommand: (command: TuiCommand) => void
   private readonly root: BoxRenderable
   private readonly transcript: ScrollBoxRenderable
+  private readonly body: BoxRenderable
+  private readonly header: BoxRenderable
+  private readonly bannerTop: BoxRenderable
+  private readonly bannerTitle: TextRenderable
+  private readonly bannerHint: TextRenderable
+  private readonly bannerBottom: BoxRenderable
+  private readonly sidebar: BoxRenderable
+  private readonly sidebarTitle: TextRenderable
+  private readonly sidebarBody: TextRenderable
   private readonly status: TextRenderable
+  private readonly statusRight: TextRenderable
+  private readonly palettePanel: BoxRenderable
+  private readonly paletteTitle: TextRenderable
+  private readonly paletteRows: SuggestionRow[] = []
   private readonly suggestionPanel: BoxRenderable
   private readonly suggestionTitle: TextRenderable
   private readonly suggestionRows: SuggestionRow[] = []
@@ -118,6 +148,16 @@ export class ChatView {
   private filesRequested = false
   private hostClipboard: HostClipboardService | null = null
   private destroyed = false
+  private sidebarHidden = false
+  private paletteOpen = false
+  private paletteIndex = 0
+  private paletteReturn = ""
+  private pulseFrame = 0
+  private pulseTimer: ReturnType<CliRenderer["clock"]["setInterval"]> | undefined
+  private leaderPending = false
+  private leaderTimer: ReturnType<CliRenderer["clock"]["setTimeout"]> | undefined
+  private history: string[] = []
+  private historyIndex = -1
 
   constructor(renderer: CliRenderer, options: ChatViewOptions) {
     this.renderer = renderer
@@ -133,7 +173,38 @@ export class ChatView {
       backgroundColor: this.noColor ? undefined : theme.canvas,
     })
 
-    const header = new BoxRenderable(renderer, {
+    this.bannerTop = new BoxRenderable(renderer, {
+      id: "qyvora-chat-banner-top",
+      width: "100%",
+      height: 0,
+      flexGrow: 1,
+      flexShrink: 1,
+    })
+    this.bannerTitle = new TextRenderable(renderer, {
+      id: "qyvora-chat-banner-title",
+      content: options.title,
+      width: "100%",
+      height: 1,
+      textAlign: "center",
+      fg: this.noColor ? undefined : theme.accent,
+    })
+    this.bannerHint = new TextRenderable(renderer, {
+      id: "qyvora-chat-banner-hint",
+      content: "type a goal  ·  / commands  ·  @ files  ·  ctrl+p palette",
+      width: "100%",
+      height: 1,
+      textAlign: "center",
+      fg: this.noColor ? undefined : theme.textMuted,
+    })
+    this.bannerBottom = new BoxRenderable(renderer, {
+      id: "qyvora-chat-banner-bottom",
+      width: "100%",
+      height: 0,
+      flexGrow: 1,
+      flexShrink: 1,
+    })
+
+    this.header = new BoxRenderable(renderer, {
       id: "qyvora-chat-header",
       width: "100%",
       height: 1,
@@ -141,7 +212,7 @@ export class ChatView {
       paddingLeft: 2,
       paddingRight: 2,
     })
-    header.add(
+    this.header.add(
       new TextRenderable(renderer, {
         id: "qyvora-chat-title",
         content: `${options.title}  ${options.version}`,
@@ -164,6 +235,7 @@ export class ChatView {
       id: "qyvora-chat-transcript",
       width: "100%",
       flexGrow: 1,
+      minWidth: 0,
       minHeight: 0,
       stickyScroll: true,
       stickyStart: "bottom",
@@ -185,21 +257,70 @@ export class ChatView {
       },
     })
 
+    this.sidebar = new BoxRenderable(renderer, {
+      id: "qyvora-chat-sidebar",
+      width: SIDEBAR_WIDTH,
+      flexShrink: 0,
+      visible: false,
+      border: ["left"],
+      customBorderChars: LEFT_BORDER,
+      borderColor: this.noColor ? undefined : theme.border,
+      backgroundColor: this.noColor ? undefined : theme.panel,
+      paddingLeft: 1,
+      paddingRight: 1,
+      flexDirection: "column",
+    })
+    this.sidebarTitle = new TextRenderable(renderer, {
+      id: "qyvora-chat-sidebar-title",
+      content: "Tasks",
+      width: "100%",
+      height: 1,
+      fg: this.noColor ? undefined : theme.accent,
+    })
+    this.sidebarBody = new TextRenderable(renderer, {
+      id: "qyvora-chat-sidebar-body",
+      content: "",
+      width: "100%",
+      wrapMode: "none",
+      fg: this.noColor ? undefined : theme.textSecondary,
+    })
+    this.sidebar.add(this.sidebarTitle)
+    this.sidebar.add(this.sidebarBody)
+
+    this.body = new BoxRenderable(renderer, {
+      id: "qyvora-chat-body",
+      width: "100%",
+      flexGrow: 1,
+      minHeight: 0,
+      flexDirection: "row",
+    })
+    this.body.add(this.transcript)
+    this.body.add(this.sidebar)
+
     const statusRow = new BoxRenderable(renderer, {
       id: "qyvora-chat-status-row",
       width: "100%",
       height: 1,
       flexShrink: 0,
+      flexDirection: "row",
       paddingLeft: 2,
       paddingRight: 2,
     })
     this.status = new TextRenderable(renderer, {
       id: "qyvora-chat-status",
       height: 1,
+      flexGrow: 1,
+      wrapMode: "none",
+      fg: this.noColor ? undefined : theme.textMuted,
+    })
+    this.statusRight = new TextRenderable(renderer, {
+      id: "qyvora-chat-status-right",
+      height: 1,
       wrapMode: "none",
       fg: this.noColor ? undefined : theme.textMuted,
     })
     statusRow.add(this.status)
+    statusRow.add(this.statusRight)
 
     this.suggestionPanel = new BoxRenderable(renderer, {
       id: "qyvora-chat-slash-panel",
@@ -259,6 +380,64 @@ export class ChatView {
       this.suggestionRows.push({ box: row, marker, name, description })
     }
 
+    this.palettePanel = new BoxRenderable(renderer, {
+      id: "qyvora-chat-palette",
+      width: "100%",
+      height: 0,
+      visible: false,
+      flexShrink: 0,
+      border: ["left"],
+      customBorderChars: LEFT_BORDER,
+      borderColor: this.noColor ? undefined : theme.accent,
+      backgroundColor: this.noColor ? undefined : theme.panel,
+      paddingLeft: 1,
+      paddingRight: 1,
+      flexDirection: "column",
+    })
+    this.paletteTitle = new TextRenderable(renderer, {
+      id: "qyvora-chat-palette-title",
+      content: "Commands",
+      width: "100%",
+      height: 1,
+      fg: this.noColor ? undefined : theme.textMuted,
+    })
+    this.palettePanel.add(this.paletteTitle)
+    for (let index = 0; index < PALETTE_ROWS; index++) {
+      const row = new BoxRenderable(renderer, {
+        id: `qyvora-chat-palette-row-${index}`,
+        width: "100%",
+        height: 1,
+        flexDirection: "row",
+        alignItems: "center",
+      })
+      const marker = new TextRenderable(renderer, {
+        id: `qyvora-chat-palette-row-${index}-marker`,
+        content: "  ",
+        width: 2,
+        height: 1,
+        fg: this.noColor ? undefined : theme.textMuted,
+      })
+      const name = new TextRenderable(renderer, {
+        id: `qyvora-chat-palette-row-${index}-name`,
+        content: "",
+        width: 14,
+        height: 1,
+        fg: this.noColor ? undefined : theme.textSecondary,
+      })
+      const description = new TextRenderable(renderer, {
+        id: `qyvora-chat-palette-row-${index}-description`,
+        content: "",
+        height: 1,
+        flexGrow: 1,
+        fg: this.noColor ? undefined : theme.textMuted,
+      })
+      row.add(marker)
+      row.add(name)
+      row.add(description)
+      this.palettePanel.add(row)
+      this.paletteRows.push({ box: row, marker, name, description })
+    }
+
     this.prompt = new BoxRenderable(renderer, {
       id: "qyvora-chat-prompt",
       width: "100%",
@@ -294,10 +473,19 @@ export class ChatView {
         { name: "linefeed", action: "submit" },
         { name: "return", shift: true, action: "newline" },
         { name: "kpenter", shift: true, action: "newline" },
+        { name: "return", ctrl: true, action: "newline" },
+        { name: "kpenter", ctrl: true, action: "newline" },
+        { name: "j", ctrl: true, action: "newline" },
+        { name: "return", meta: true, action: "newline" },
+        { name: "kpenter", meta: true, action: "newline" },
       ],
       onSubmit: () => this.submit(this.input.plainText),
       onContentChange: () => {
         this.suggestionHidden = false
+        if (this.paletteOpen) {
+          this.paletteIndex = 0
+          this.renderPalette()
+        }
         this.renderSuggestions()
       },
     })
@@ -306,16 +494,26 @@ export class ChatView {
     this.prompt.add(this.input)
     renderer.on("resize", this.handleResize)
 
-    this.root.add(header)
+    this.root.add(this.bannerTop)
+    this.root.add(this.bannerTitle)
+    this.root.add(this.bannerHint)
+    this.root.add(this.bannerBottom)
+    this.root.add(this.header)
     this.root.add(this.meta)
-    this.root.add(this.transcript)
+    this.root.add(this.body)
     this.root.add(statusRow)
     this.root.add(this.suggestionPanel)
+    this.root.add(this.palettePanel)
     this.root.add(this.prompt)
     renderer.root.add(this.root)
 
     renderer.keyInput.on("keypress", this.handleKey)
     renderer.on(CliRenderEvents.SELECTION, this.handleSelection)
+    this.pulseTimer = renderer.clock.setInterval(() => {
+      if (this.destroyed || !this.state.busy) return
+      this.pulseFrame = (this.pulseFrame + 1) % PULSE_FRAMES.length
+      this.renderStatus()
+    }, 140)
     this.renderState()
   }
 
@@ -326,18 +524,118 @@ export class ChatView {
       ? `${selection}${selection ? "  ·  " : ""}session ${session.sessionId}  ·  ${session.runner}`
       : "connecting…"
 
-    const running = this.runningActivity()
-    const hasActivity = this.state.lines.some((line) => line.kind === "activity")
-    const hints = ["/help: commands", "esc: quit"]
-    if (hasActivity) hints.unshift("ctrl+t: tools")
-    this.status.content = this.state.busy
-      ? `working${running ? ` — ${running.tool}` : ""}  ·  ctrl+c / esc: cancel`
-      : this.state.done
-        ? `turn complete  ·  ${hints.join("  ·  ")}`
-        : `ready  ·  enter: send  ·  ${hints.join("  ·  ")}`
-
+    this.renderBanner()
+    this.renderStatus()
+    this.renderSidebar()
+    this.renderPalette()
     this.syncLineViews()
     this.renderSuggestions()
+  }
+
+  private renderBanner(): void {
+    const show = !this.state.started
+    const session = this.state.session
+    const selection = session?.provider ? `${session.provider}/${session.model ?? "default"}` : ""
+    this.bannerHint.content =
+      session && selection
+        ? `${selection}  ·  session ${session.sessionId}`
+        : "type a goal  ·  / commands  ·  @ files  ·  ctrl+p palette"
+    this.bannerTop.visible = show
+    this.bannerBottom.visible = show
+    this.bannerTitle.visible = show
+    this.bannerHint.visible = show
+    this.header.visible = !show
+    this.meta.visible = !show
+    this.body.visible = !show
+  }
+
+  private renderStatus(): void {
+    const running = this.runningActivity()
+    const hasActivity = this.state.lines.some((line) => line.kind === "activity")
+    if (this.state.busy) {
+      const pulse = PULSE_FRAMES[this.pulseFrame % PULSE_FRAMES.length]!
+      this.status.content = `${pulse}  working${running ? ` — ${running.tool}` : ""}  ·  ctrl+c / esc: cancel`
+      this.status.fg = this.noColor ? undefined : theme.accent
+    } else {
+      const cwd = shortCwd(this.state.session?.cwd)
+      const hints = ["ctrl+p: commands", "esc: quit"]
+      if (hasActivity) hints.unshift("ctrl+t: tools")
+      if (this.state.done) hints.unshift("turn complete")
+      this.status.content = cwd ? `${cwd}  ·  ${hints.join("  ·  ")}` : hints.join("  ·  ")
+      this.status.fg = this.noColor ? undefined : theme.textMuted
+    }
+
+    const usage = this.state.usage
+    const right: string[] = []
+    if (usage.turn.total > 0) right.push(`tok ${compactNumber(usage.turn.total)}`)
+    if (usage.session.total > 0) right.push(`session ${compactNumber(usage.session.total)}`)
+    this.statusRight.content = right.join("  ·  ")
+  }
+
+  private renderSidebar(): void {
+    const tasks = sidebarTasks(this.state)
+    const wanted = !this.sidebarHidden && this.renderer.width >= SIDEBAR_MIN_COLS && tasks.length > 0
+    this.sidebar.visible = wanted
+    if (!wanted) return
+    const done = tasks.filter((task) => task.status === "done").length
+    this.sidebarTitle.content = `Tasks  ${done}/${tasks.length}`
+    this.sidebarBody.content = tasks
+      .map((task) => `${taskMark(task.status)} ${truncate(task.text, SIDEBAR_WIDTH - 5)}`)
+      .join("\n")
+  }
+
+  private isPaletteItem(name: string, description: string): SuggestionItem {
+    return { name, value: name, description }
+  }
+
+  private paletteItems(): SuggestionItem[] {
+    const query = this.input.plainText.trim().replace(/^\//, "").toLowerCase()
+    if (!query) return SLASH_COMMANDS.map((command) => this.isPaletteItem(command.name, command.description))
+    return SLASH_COMMANDS.filter(
+      (command) =>
+        command.name.slice(1).toLowerCase().includes(query) || command.description.toLowerCase().includes(query),
+    ).map((command) => this.isPaletteItem(command.name, command.description))
+  }
+
+  private renderPalette(): void {
+    if (!this.paletteOpen) {
+      this.palettePanel.visible = false
+      this.palettePanel.height = 0
+      return
+    }
+    const items = this.paletteItems()
+    if (this.paletteIndex >= items.length) this.paletteIndex = Math.max(0, items.length - 1)
+    const visible = Math.min(PALETTE_ROWS, items.length)
+    const start = Math.max(0, Math.min(this.paletteIndex - visible + 1, items.length - visible))
+    this.palettePanel.visible = true
+    this.palettePanel.height = visible + 1
+    this.paletteTitle.content =
+      items.length > 0
+        ? `Commands  ${this.paletteIndex + 1}/${items.length}  enter: run  esc: close`
+        : "Commands  no match"
+
+    for (let index = 0; index < this.paletteRows.length; index++) {
+      const row = this.paletteRows[index]!
+      const item = items[start + index]
+      if (!item || index >= PALETTE_ROWS) {
+        row.box.visible = false
+        continue
+      }
+      const selected = start + index === this.paletteIndex
+      row.box.visible = true
+      row.box.backgroundColor = selected && !this.noColor ? theme.panelSelected : undefined
+      row.marker.content = selected ? "> " : "  "
+      row.marker.fg = this.noColor ? undefined : selected ? theme.accent : theme.textMuted
+      row.name.content = item.name
+      row.name.fg = this.noColor ? undefined : selected ? theme.accent : theme.textSecondary
+      row.description.content = item.description
+      row.description.fg = this.noColor ? undefined : selected ? theme.panelText : theme.textMuted
+    }
+  }
+
+  private scrollToBottom(): void {
+    if (this.destroyed || !this.state.started) return
+    this.transcript.scrollTo(Number.POSITIVE_INFINITY)
   }
 
   private runningActivity() {
@@ -652,12 +950,20 @@ export class ChatView {
     if (!text || this.destroyed) return
     const command = text.startsWith("/")
     if (this.state.busy && !command) return
+    if (!command) {
+      this.history.push(text)
+      this.historyIndex = -1
+    }
+    this.paletteOpen = false
     this.state = command
-      ? appendLine({ ...this.state, done: false }, "user", text)
+      ? appendLine({ ...this.state, done: false, started: true }, "user", text)
       : addSubmittedPrompt(this.state, text)
     this.input.clear()
+    this.input.placeholder = "Ask, give a goal, @ files, or type /help"
     this.onCommand({ type: "submit", text })
     this.renderState()
+    this.scrollToBottom()
+    this.renderer.clock.setTimeout(() => this.scrollToBottom(), 0)
     this.input.focus()
   }
 
@@ -707,6 +1013,8 @@ export class ChatView {
     if (this.destroyed) return
     this.input.width = Math.max(1, width - 6)
     this.syncPromptHeight(this.input.height)
+    this.renderSidebar()
+    this.renderBanner()
   }
 
   private syncPromptHeight(height: number): void {
@@ -715,9 +1023,37 @@ export class ChatView {
   }
 
   private readonly handleKey = (key: KeyEvent): void => {
+    if (this.destroyed) return
     const copyChord = (key.ctrl || key.meta || key.super === true) && (key.name === "c" || key.baseCode === 99)
     if (copyChord && this.copySelection(this.renderer.getSelection())) {
       key.preventDefault()
+      return
+    }
+
+    if (this.leaderPending) {
+      this.clearLeader()
+      key.preventDefault()
+      const action = LEADER_ACTIONS[key.name]
+      if (!action) return
+      if (action === "quit") this.quit()
+      else this.submit(action)
+      return
+    }
+    if (key.ctrl && key.name === "x") {
+      key.preventDefault()
+      this.armLeader()
+      return
+    }
+
+    if (key.ctrl && key.name === "p") {
+      key.preventDefault()
+      this.togglePalette()
+      return
+    }
+    if (key.ctrl && key.name === "b") {
+      key.preventDefault()
+      this.sidebarHidden = !this.sidebarHidden
+      this.renderSidebar()
       return
     }
     if (key.ctrl && key.name === "t") {
@@ -725,6 +1061,34 @@ export class ChatView {
       this.toggleActivityLine()
       return
     }
+
+    if (this.paletteOpen) {
+      if (key.name === "escape") {
+        key.preventDefault()
+        this.closePalette(true)
+        return
+      }
+      const count = this.paletteItems().length
+      if (key.name === "up" || key.name === "down") {
+        key.preventDefault()
+        if (count > 0) {
+          this.paletteIndex = (this.paletteIndex + (key.name === "down" ? 1 : count - 1)) % count
+          this.renderPalette()
+        }
+        return
+      }
+      if (key.name === "enter" || key.name === "return") {
+        key.preventDefault()
+        const item = this.paletteItems()[this.paletteIndex]
+        if (item) {
+          this.closePalette(false)
+          this.submit(item.value)
+        }
+        return
+      }
+      return
+    }
+
     const suggestion = this.currentSuggestions()
     if (key.name === "escape") {
       key.preventDefault()
@@ -753,6 +1117,16 @@ export class ChatView {
       }
       if (this.state.busy) this.onCommand({ type: "cancel" })
       else this.quit()
+      return
+    }
+    if (key.name === "pageup" || key.name === "pagedown") {
+      key.preventDefault()
+      this.transcript.scrollBy(key.name === "pageup" ? -1 : 1, "viewport")
+      return
+    }
+    if ((key.name === "home" || key.name === "end") && this.input.plainText.length === 0) {
+      key.preventDefault()
+      this.transcript.scrollTo(key.name === "home" ? 0 : Number.POSITIVE_INFINITY)
       return
     }
     if ((key.name === "enter" || key.name === "return") && key.shift) {
@@ -788,6 +1162,69 @@ export class ChatView {
       }
       return
     }
+    if ((key.name === "up" || key.name === "down") && this.input.plainText.length === 0 && this.history.length > 0) {
+      key.preventDefault()
+      if (key.name === "up") {
+        this.historyIndex = this.historyIndex < 0 ? this.history.length - 1 : Math.max(0, this.historyIndex - 1)
+        this.input.setText(this.history[this.historyIndex] ?? "")
+      } else {
+        if (this.historyIndex < 0) return
+        this.historyIndex += 1
+        if (this.historyIndex >= this.history.length) {
+          this.historyIndex = -1
+          this.input.clear()
+        } else {
+          this.input.setText(this.history[this.historyIndex] ?? "")
+        }
+      }
+      this.input.cursorOffset = this.input.plainText.length
+    }
+  }
+
+  private armLeader(): void {
+    this.leaderPending = true
+    if (this.leaderTimer !== undefined) this.renderer.clock.clearTimeout(this.leaderTimer)
+    this.leaderTimer = this.renderer.clock.setTimeout(() => {
+      this.leaderPending = false
+      this.leaderTimer = undefined
+    }, 2000)
+  }
+
+  private clearLeader(): void {
+    this.leaderPending = false
+    if (this.leaderTimer !== undefined) {
+      this.renderer.clock.clearTimeout(this.leaderTimer)
+      this.leaderTimer = undefined
+    }
+  }
+
+  private togglePalette(): void {
+    if (this.paletteOpen) {
+      this.closePalette(false)
+      return
+    }
+    this.paletteReturn = this.input.plainText
+    this.input.clear()
+    this.input.placeholder = "Search commands…"
+    this.paletteOpen = true
+    this.paletteIndex = 0
+    this.suggestionHidden = true
+    this.renderSuggestions()
+    this.renderPalette()
+  }
+
+  private closePalette(restore: boolean): void {
+    this.paletteOpen = false
+    this.palettePanel.visible = false
+    this.palettePanel.height = 0
+    this.input.placeholder = "Ask, give a goal, @ files, or type /help"
+    if (restore) {
+      this.input.setText(this.paletteReturn)
+      this.input.cursorOffset = this.input.plainText.length
+    }
+    this.paletteReturn = ""
+    this.suggestionHidden = false
+    this.renderSuggestions()
   }
 
   private quit(): void {
@@ -802,6 +1239,14 @@ export class ChatView {
     this.renderer.keyInput.off("keypress", this.handleKey)
     this.renderer.off(CliRenderEvents.SELECTION, this.handleSelection)
     this.renderer.off("resize", this.handleResize)
+    if (this.pulseTimer !== undefined) {
+      this.renderer.clock.clearInterval(this.pulseTimer)
+      this.pulseTimer = undefined
+    }
+    if (this.leaderTimer !== undefined) {
+      this.renderer.clock.clearTimeout(this.leaderTimer)
+      this.leaderTimer = undefined
+    }
     this.lineViews.clear()
     this.root.destroyRecursively()
     this.syntaxStyle.destroy()
@@ -809,6 +1254,73 @@ export class ChatView {
     this.hostClipboard = null
     if (host) void host.dispose().catch(() => {})
   }
+}
+
+const LEADER_ACTIONS: Record<string, string> = {
+  q: "quit",
+  m: "/models",
+  l: "/session",
+  p: "/provider",
+  h: "/help",
+  n: "/clear",
+  s: "/setup",
+}
+
+interface SidebarTask {
+  text: string
+  status: string
+}
+
+function sidebarTasks(state: ChatState): SidebarTask[] {
+  const tasks: SidebarTask[] = []
+  for (const step of state.plan?.steps ?? []) {
+    const detail = step.tool ?? step.module ?? ""
+    tasks.push({ text: detail ? `${step.id}  ${detail}` : step.id, status: step.status })
+  }
+  for (const todo of state.todos) tasks.push({ text: todo.text, status: todo.status })
+  return tasks
+}
+
+function taskMark(status: string): string {
+  switch (status) {
+    case "done":
+    case "success":
+    case "completed":
+      return "✓"
+    case "running":
+      return "◐"
+    case "failed":
+    case "error":
+      return "✗"
+    case "skipped":
+      return "–"
+    case "cancelled":
+      return "×"
+    default:
+      return "○"
+  }
+}
+
+function truncate(text: string, width: number): string {
+  if (text.length <= width) return text
+  if (width <= 1) return text.slice(0, width)
+  return `${text.slice(0, width - 1)}…`
+}
+
+function compactNumber(value: number): string {
+  if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(1)}m`
+  if (value >= 1_000) return `${(value / 1_000).toFixed(1)}k`
+  return String(value)
+}
+
+function shortCwd(cwd: string | undefined): string {
+  if (!cwd) return ""
+  const home = process.env.HOME
+  let value = cwd
+  if (home && (cwd === home || cwd.startsWith(`${home}/`))) {
+    value = `~${cwd.slice(home.length)}`
+  }
+  return value.length > 40 ? `…${value.slice(value.length - 39)}` : value
 }
 
 function activityDetail(item: ActivityGroup["items"][number]): string {

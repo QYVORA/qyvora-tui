@@ -488,3 +488,49 @@ describe("ChatView file suggestions", () => {
     }
   })
 })
+
+describe("ChatView task sidebar", () => {
+  test("shows plan steps on wide terminals and toggles with ctrl+b", async () => {
+    const setup = await createTestRenderer({ width: 120, height: 30 })
+    const view = new ChatView(setup.renderer, { title: "QYVORA", version: "test", onCommand: () => {} })
+    view.applyMessage({
+      type: "event",
+      event: {
+        type: "plan",
+        plan: {
+          target: "example.com",
+          steps: [
+            { id: "resolve", tool: "dns", status: "done" },
+            { id: "headers", tool: "http", status: "running" },
+          ],
+        },
+      },
+    })
+    await setup.flush()
+    expect(setup.captureCharFrame()).toContain("Tasks  1/2")
+
+    setup.mockInput.pressKey("b", { ctrl: true })
+    await setup.flush()
+    expect(setup.captureCharFrame()).not.toContain("Tasks  1/2")
+
+    setup.mockInput.pressKey("b", { ctrl: true })
+    await setup.flush()
+    expect(setup.captureCharFrame()).toContain("Tasks  1/2")
+
+    view.destroy()
+    await setup.dispose()
+  })
+
+  test("hides the plan sidebar on narrow terminals", async () => {
+    const setup = await createTestRenderer({ width: 80, height: 24 })
+    const view = new ChatView(setup.renderer, { title: "QYVORA", version: "test", onCommand: () => {} })
+    view.applyMessage({
+      type: "event",
+      event: { type: "plan", plan: { steps: [{ id: "resolve", tool: "dns", status: "done" }] } },
+    })
+    await setup.flush()
+    expect(setup.captureCharFrame()).not.toContain("Tasks  1/1")
+    view.destroy()
+    await setup.dispose()
+  })
+})
