@@ -100,6 +100,58 @@ describe("ChatView slash commands", () => {
   })
 })
 
+describe("ChatView prompt layout", () => {
+  test("keeps the start prompt short, centered, and padded", async () => {
+    const setup = await createTestRenderer({ width: 140, height: 30 })
+    const view = new ChatView(setup.renderer, {
+      title: "QYVORA",
+      version: "test",
+      onCommand: () => {},
+    })
+    const prompt = setup.renderer.root.findDescendantById("qyvora-chat-prompt")!
+    const input = setup.renderer.root.findDescendantById("qyvora-chat-input") as TextareaRenderable
+    await setup.flush()
+
+    expect(prompt.width).toBe(64)
+    expect(input.width).toBe(57)
+
+    const lines = setup.captureCharFrame().split("\n")
+    const line = lines.find((value) => value.includes("Ask, give a goal"))!
+    const borderIndex = line.indexOf("┃")
+    expect(borderIndex).toBeGreaterThan(20)
+    expect(line.trimEnd().length - borderIndex).toBeLessThan(70)
+
+    view.destroy()
+    await setup.dispose()
+  })
+
+  test("widens the prompt once the conversation starts and tracks resize", async () => {
+    const setup = await createTestRenderer({ width: 140, height: 30 })
+    const view = new ChatView(setup.renderer, {
+      title: "QYVORA",
+      version: "test",
+      onCommand: () => {},
+    })
+    const prompt = setup.renderer.root.findDescendantById("qyvora-chat-prompt")!
+    const input = setup.renderer.root.findDescendantById("qyvora-chat-input") as TextareaRenderable
+
+    await setup.mockInput.typeText("scan example.com")
+    setup.mockInput.pressEnter()
+    await setup.flush()
+    expect(prompt.width).toBe(100)
+    expect(input.width).toBe(93)
+
+    setup.renderer.resize(80, 30)
+    await setup.flush()
+    await setup.flush()
+    expect(prompt.width).toBe(74)
+    expect(input.width).toBe(67)
+
+    view.destroy()
+    await setup.dispose()
+  })
+})
+
 describe("ChatView prompt wrapping", () => {
   const longText =
     "This is a long input line that should wrap across several visual rows in the message field without being clipped at the right edge"
@@ -362,6 +414,40 @@ describe("ChatView selection copy", () => {
     await setup.flush()
 
     expect(copied).toContain("co")
+
+    view.destroy()
+    await setup.dispose()
+  })
+
+  test("starts a transcript selection from the left gutter", async () => {
+    const setup = await createTestRenderer({ width: 80, height: 24 })
+    const view = new ChatView(setup.renderer, {
+      title: "QYVORA",
+      version: "test",
+      onCommand: () => {},
+    })
+    let copied = ""
+    setup.renderer.copyToClipboardOSC52 = (text: string) => {
+      copied = text
+      return true
+    }
+    view.applyMessage({
+      type: "event",
+      event: { type: "message", role: "assistant", text: "gutter selection target" },
+    })
+    await setup.flush()
+
+    const transcript = setup.renderer.root.findDescendantById(
+      "qyvora-chat-transcript",
+    ) as unknown as ScrollBoxRenderable
+    const row = setup.renderer.root.findDescendantById("qyvora-chat-row-2")
+    expect(row).toBeDefined()
+    const gutterX = transcript.x + 2
+    expect(row!.x).toBe(gutterX)
+
+    await setup.mockMouse.drag(gutterX, row!.y, gutterX + 20, row!.y)
+    await setup.flush()
+    expect(copied).toContain("gutter selection")
 
     view.destroy()
     await setup.dispose()

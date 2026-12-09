@@ -8,9 +8,11 @@ import {
   createHostClipboard,
   type SyntaxStyle,
   type BorderCharacters,
+  type BoxOptions,
   type CliRenderer,
   type HostClipboardService,
   type KeyEvent,
+  type RenderContext,
   type Selection,
 } from "@opentui/core"
 import { type HostMessage, type TuiCommand } from "../../core/protocol.js"
@@ -31,10 +33,29 @@ import {
 } from "./state.js"
 import { mentionRange, WorkspaceFiles, type MentionRange } from "./workspace-files.js"
 
+class ChatRowRenderable extends BoxRenderable {
+  constructor(ctx: RenderContext, options: BoxOptions) {
+    super(ctx, options)
+    this.selectable = true
+  }
+
+  shouldStartSelection(x: number, y: number): boolean {
+    if (!this.selectable) return false
+    const localX = x - this.x
+    const localY = y - this.y
+    return localX >= 0 && localX < this.width && localY >= 0 && localY < this.height
+  }
+}
+
 const INPUT_MAX_HEIGHT = 8
 const SUGGESTION_ROWS = 6
 const SIDEBAR_WIDTH = 30
 const SIDEBAR_MIN_COLS = 100
+const PROMPT_SIDE_MARGIN = 6
+const PROMPT_START_MAX_WIDTH = 64
+const PROMPT_CHAT_MAX_WIDTH = 100
+const PROMPT_HORIZONTAL_PADDING = 3
+const PROMPT_CHROME_WIDTH = 1 + PROMPT_HORIZONTAL_PADDING * 2
 const PULSE_FRAMES = [
   "▁▂▃▄▅",
   "▂▃▄▅▆",
@@ -139,6 +160,7 @@ export class ChatView {
   private readonly meta: TextRenderable
   private readonly input: PromptTextarea
   private readonly prompt: BoxRenderable
+  private readonly promptContainer: BoxRenderable
   private readonly syntaxStyle: SyntaxStyle
   private readonly fileIndex: WorkspaceFiles
   private readonly lineViews = new Map<number, LineView>()
@@ -439,9 +461,21 @@ export class ChatView {
       this.paletteRows.push({ box: row, marker, name, description })
     }
 
+    this.promptContainer = new BoxRenderable(renderer, {
+      id: "qyvora-chat-prompt-container",
+      width: "100%",
+      flexShrink: 0,
+      flexDirection: "row",
+      justifyContent: "center",
+      marginTop: 1,
+      marginBottom: 1,
+      paddingLeft: PROMPT_SIDE_MARGIN / 2,
+      paddingRight: PROMPT_SIDE_MARGIN / 2,
+    })
+
     this.prompt = new BoxRenderable(renderer, {
       id: "qyvora-chat-prompt",
-      width: "100%",
+      width: Math.max(1, Math.min(PROMPT_START_MAX_WIDTH, renderer.width - PROMPT_SIDE_MARGIN)),
       minHeight: 3,
       flexShrink: 0,
       border: ["left"],
@@ -450,13 +484,13 @@ export class ChatView {
       backgroundColor: this.noColor ? undefined : theme.surface,
       paddingTop: 1,
       paddingBottom: 1,
-      paddingLeft: 2,
-      paddingRight: 2,
+      paddingLeft: PROMPT_HORIZONTAL_PADDING,
+      paddingRight: PROMPT_HORIZONTAL_PADDING,
     })
 
     this.input = new PromptTextarea(renderer, {
       id: "qyvora-chat-input",
-      width: Math.max(1, renderer.width - 6),
+      width: Math.max(1, this.prompt.width - PROMPT_CHROME_WIDTH),
       minHeight: 1,
       maxHeight: INPUT_MAX_HEIGHT,
       wrapMode: "word",
@@ -493,6 +527,8 @@ export class ChatView {
     this.input.focus()
     this.input.onLayoutResizeCallback = (height) => this.syncPromptHeight(height)
     this.prompt.add(this.input)
+    this.promptContainer.add(this.prompt)
+    this.applyPromptLayout()
     renderer.on("resize", this.handleResize)
 
     this.root.add(this.bannerTop)
@@ -504,7 +540,7 @@ export class ChatView {
     this.root.add(this.statusRow)
     this.root.add(this.suggestionPanel)
     this.root.add(this.palettePanel)
-    this.root.add(this.prompt)
+    this.root.add(this.promptContainer)
     this.root.add(this.bannerBottom)
     renderer.root.add(this.root)
 
@@ -549,6 +585,7 @@ export class ChatView {
     this.meta.visible = !show
     this.body.visible = !show
     this.statusRow.visible = !show
+    this.applyPromptLayout()
   }
 
   private renderStatus(): void {
@@ -674,7 +711,7 @@ export class ChatView {
     if (line.kind === "assistant") return this.createAssistantView(line)
 
     const isUser = line.kind === "user"
-    const container = new BoxRenderable(this.renderer, {
+    const container = new ChatRowRenderable(this.renderer, {
       id: `qyvora-chat-row-${line.id}`,
       width: "100%",
       flexShrink: 0,
@@ -707,7 +744,7 @@ export class ChatView {
   }
 
   private createAssistantView(line: ChatLine): LineView {
-    const container = new BoxRenderable(this.renderer, {
+    const container = new ChatRowRenderable(this.renderer, {
       id: `qyvora-chat-row-${line.id}`,
       width: "100%",
       flexShrink: 0,
@@ -742,7 +779,7 @@ export class ChatView {
   }
 
   private createActivityView(line: ChatLine): LineView {
-    const container = new BoxRenderable(this.renderer, {
+    const container = new ChatRowRenderable(this.renderer, {
       id: `qyvora-chat-row-${line.id}`,
       width: "100%",
       flexShrink: 0,
@@ -1011,12 +1048,21 @@ export class ChatView {
     return this.hostClipboard
   }
 
-  private readonly handleResize = (width: number, _height: number): void => {
+  private readonly handleResize = (_width: number, _height: number): void => {
     if (this.destroyed) return
-    this.input.width = Math.max(1, width - 6)
+    this.applyPromptLayout()
     this.syncPromptHeight(this.input.height)
     this.renderSidebar()
     this.renderBanner()
+  }
+
+  private applyPromptLayout(): void {
+    if (this.destroyed) return
+    const maxWidth = this.state.started ? PROMPT_CHAT_MAX_WIDTH : PROMPT_START_MAX_WIDTH
+    const width = Math.max(1, Math.min(maxWidth, this.renderer.width - PROMPT_SIDE_MARGIN))
+    if (this.prompt.width !== width) this.prompt.width = width
+    const inputWidth = Math.max(1, width - PROMPT_CHROME_WIDTH)
+    if (this.input.width !== inputWidth) this.input.width = inputWidth
   }
 
   private syncPromptHeight(height: number): void {
